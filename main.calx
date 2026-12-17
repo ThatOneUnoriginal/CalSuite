@@ -1,0 +1,13 @@
+import calcite.{RegionCtx}
+import calcite.attrs.{command, plugin}
+import calcite.kit.{Source, Text}
+
+@plugin(id: "custom-commands", name: "Custom Commands", version: "0.1.0")
+pub struct CustomCommands {
+    tree: Tree
+}
+
+@command("tree")
+pub fn tree(_ctx: RegionCtx, _src: Source) -> Text ! Text {
+    return Text.plain("[SERVER]: This is a test command and seeing this means it worked.")
+}

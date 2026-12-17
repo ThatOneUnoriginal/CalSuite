@@ -1,0 +1,9 @@
+# Compiled plugin
+*.so
+*.h
+
+# Packaged plugin
+*.calcite
+
+# Build output
+package

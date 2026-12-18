@@ -9,15 +9,15 @@ pub struct CustomCommands {
     saved: Saved
     sethome: Sethome
     home: Home
-    delhome: Delhome
-    tpuser: Tpuser
-    tpallow: Tpallow
+    deletehome: Deletehome
+    tpto: Tpto
+    tpreq: Tpreq
 }
 
 pub struct Cooldowns {
     pub sethome: i64 = 60_000,
     pub home: i64 = 60_000,
-    pub tpuser: i64 = 60_000,
+    pub tpto: i64 = 60_000,
     pub death: i64 = 360_000,
 }
 
@@ -26,7 +26,7 @@ pub struct Saved {
     pub home_location: SortedMap<String, Place> = SortedMap<String, Place>(),
     pub last_run: SortedMap<String, i64> = SortedMap<String, i64>(),
     pub last_death: SortedMap<String, i64> = SortedMap<String, i64>(),
-    pub tpallow: bool = false
+    pub teleport_requests: bool = false
 }
 
 @command("sethome")
@@ -124,8 +124,8 @@ pub fn home(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! Text {
     return Text.parse("<green>Teleported to '{name}'!")
 }
 
-@command("delhome")
-pub fn delhome(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! Text {
+@command("deletehome")
+pub fn deletehome(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! Text {
     let player = src.player() else {
         fail Text.parse("<red>This command can only be run by a player.")
     }
@@ -143,19 +143,19 @@ pub fn delhome(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! Tex
     return Text.parse("<green>Home '{name}' deleted successfully.")
 }
 
-@command("tpuser")
-pub fn tpuser(ctx: RegionCtx, src: Source, target: String) -> Text ! Text {
+@command("tpto")
+pub fn tpto(ctx: RegionCtx, src: Source, target: String) -> Text ! Text {
     let player = src.player() else {
         fail Text.parse("<red>This command can only be run by a player.")
     }
 
     var saved = try Saved.of(ctx, player)
 
-    let cooldown_key = "tpuser:{target}"
+    let cooldown_key = "tpto:{target}"
     let last_run: i64 = saved.last_run.get(cooldown_key) ?? 0
     let now: i64 = try ctx.server_now_millis()
 
-    let cooldown: i64 = Cooldowns{}.tpuser
+    let cooldown: i64 = Cooldowns{}.tpto
     let cooldown_timer = cooldown - (now - last_run)
 
     if cooldown_timer > 0 {
@@ -170,8 +170,8 @@ pub fn tpuser(ctx: RegionCtx, src: Source, target: String) -> Text ! Text {
 
     let target_saved = try Saved.of(ctx, target_player)
 
-    if not target_saved.tpallow {
-        fail Text.parse("<red>{target} has disabled teleport requests. Teleport requests are denied by default. Request the other user to use /tpallow on to enable teleport requests.")
+    if not target_saved.teleport_requests {
+        fail Text.parse("<red>{target} has disabled teleport requests. Teleport requests are denied by default. Ask them to use /teleportrequests on to enable them.")
     }
 
     let player_location = try ctx.player_location(player)
@@ -185,23 +185,26 @@ pub fn tpuser(ctx: RegionCtx, src: Source, target: String) -> Text ! Text {
     }
 
     try ctx.player_teleport(player, target_location)
+
     saved.last_run.insert(cooldown_key, now)
+
     try saved.put(ctx, player)
 
     let player_name = try ctx.player_name(player)
     var message = List<u8>()
+
     encode_any(
-        parse_snbt("\{text:\"You have been teleported to by {player_name}! To disable teleport requests, use /tpallow off.\",color:\"green\"\}")!,
+        parse_snbt("\{text:\"You have been teleported to by {player_name}! To disable teleport requests, use /teleportrequests off.\",color:\"green\"\}")!,
         mut message
     )
 
     try ctx.player_send(target_player, message, false)
 
-        return Text.parse("<green>Teleported to '{target}'!")
-    }
+    return Text.parse("<green>Teleported to '{target}'!")
+}
 
-@command("tpallow")
-pub fn tpallow(ctx: RegionCtx, src: Source, setting: String) -> Text ! Text {
+@command("tpreq")
+pub fn tpreq(ctx: RegionCtx, src: Source, setting: String) -> Text ! Text {
     let player = src.player() else {
         fail Text.parse("<red>This command can only be run by a player.")
     }
@@ -214,11 +217,11 @@ pub fn tpallow(ctx: RegionCtx, src: Source, setting: String) -> Text ! Text {
         fail Text.parse("<red>Invalid setting. Use 'on' or 'off'.")
     }
 
-    saved.tpallow = setting_lower == "on"
+    saved.teleport_requests = setting_lower == "on"
 
     try saved.put(ctx, player)
 
-    if saved.tpallow {
+    if saved.teleport_requests {
         return Text.parse("<green>Teleport requests are now allowed.")
     }
 

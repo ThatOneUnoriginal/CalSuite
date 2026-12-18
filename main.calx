@@ -31,7 +31,7 @@ pub fn sethome(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! Tex
     let cooldown_timer = cooldown - ( now - last_run )
 
     if cooldown_timer > 0 {
-        fail Text.plain("You must wait {cooldown_timer} before running this command again.")
+        fail Text.plain("You must wait {cooldown_timer / 1000} before running this command again.")
     }
 
     let location = try ctx.player_location(player)

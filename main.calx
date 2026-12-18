@@ -10,10 +10,17 @@ pub struct CustomCommands {
     delhome: Delhome
 }
 
+pub struct Cooldowns {
+    pub sethome: i64 = 60_000,
+    pub home: i64 = 60_000,
+    pub death: i64 = 360_000,
+}
+
 @save(per: Owner.Player)
 pub struct Saved {
     pub home_location: SortedMap<String, Place> = SortedMap<String, Place>(),
-    pub last_run: SortedMap<String, i64> = SortedMap<String, i64>()
+    pub last_run: SortedMap<String, i64> = SortedMap<String, i64>(),
+    pub last_death: SortedMap<String, i64> = SortedMap<String, i64>()
 }
 
 @command("sethome")
@@ -28,7 +35,7 @@ pub fn sethome(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! Tex
     let last_run: i64 = saved.last_run.get(cooldown_key) ?? 0
     let now: i64 = try ctx.server_now_millis()
 
-    let cooldown: i64 = 60_000
+    let cooldown: i64 = Cooldowns{}.sethome
     let cooldown_timer = cooldown - (now - last_run)
 
     if cooldown_timer > 0 {
@@ -67,7 +74,7 @@ pub fn home(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! Text {
     let last_run: i64 = saved.last_run.get(cooldown_key) ?? 0
     let now: i64 = try ctx.server_now_millis()
 
-    let cooldown: i64 = 60_000
+    let cooldown: i64 = Cooldowns{}.home
     let cooldown_timer = cooldown - (now - last_run)
 
     if cooldown_timer > 0 {

@@ -1,3 +1,4 @@
+
 import calcite.{Location, RegionCtx, World}
 import calcite.attrs.{Owner, command, plugin, save}
 import calcite.kit.{Place, Source, Text}
@@ -9,6 +10,7 @@ pub struct CustomCommands {
     home: Home
     delhome: Delhome
     tpuser: Tpuser
+    tpallow: Tpallow
 }
 
 pub struct Cooldowns {
@@ -22,7 +24,8 @@ pub struct Cooldowns {
 pub struct Saved {
     pub home_location: SortedMap<String, Place> = SortedMap<String, Place>(),
     pub last_run: SortedMap<String, i64> = SortedMap<String, i64>(),
-    pub last_death: SortedMap<String, i64> = SortedMap<String, i64>()
+    pub last_death: SortedMap<String, i64> = SortedMap<String, i64>(),
+    pub tpallow: bool = false
 }
 
 @command("sethome")
@@ -145,11 +148,69 @@ pub fn tpuser(ctx: RegionCtx, src: Source, target: String) -> Text ! Text {
         fail Text.parse("<red>This command can only be run by a player.")
     }
 
+    var saved = try Saved.of(ctx, player)
+
+    let cooldown_key = "tpuser:{target}"
+    let last_run: i64 = saved.last_run.get(cooldown_key) ?? 0
+    let now: i64 = try ctx.server_now_millis()
+
+    let cooldown: i64 = Cooldowns{}.tpuser
+    let cooldown_timer = cooldown - (now - last_run)
+
+    if cooldown_timer > 0 {
+        fail Text.parse("<red>You must wait {cooldown_timer / 1000} before running this command again.")
+    }
+
     let target_player = try ctx.player_by_name(target)
 
+    if target_player == player {
+        fail Text.parse("<red>You cannot teleport to yourself.")
+    }
+
+    let target_saved = try Saved.of(ctx, target_player)
+
+    if not target_saved.tpallow {
+        fail Text.parse("<red>{target} has disabled teleport requests. Teleport requests are denied by default. Request the other user to use /tpallow on to enable teleport requests.")
+    }
+
+    let player_location = try ctx.player_location(player)
+    let player_dimension = try ctx.world_name(World { raw: player_location.world })
+
     let target_location = try ctx.player_location(target_player)
+    let target_dimension = try ctx.world_name(World { raw: target_location.world })
+
+    if player_dimension != target_dimension {
+        fail Text.parse("<red>You cannot teleport to a player in a different dimension.")
+    }
 
     try ctx.player_teleport(player, target_location)
+    saved.last_run.insert(cooldown_key, now)
+    try saved.put(ctx, player)
 
     return Text.parse("<green>Teleported to '{target}'!")
+}
+
+@command("tpallow")
+pub fn tpallow(ctx: RegionCtx, src: Source, setting: String) -> Text ! Text {
+    let player = src.player() else {
+        fail Text.parse("<red>This command can only be run by a player.")
+    }
+
+    var saved = try Saved.of(ctx, player)
+
+    let setting_lower = setting.to_lower_root()
+
+    if setting_lower != "on" and setting_lower != "off" {
+        fail Text.parse("<red>Invalid setting. Use 'on' or 'off'.")
+    }
+
+    saved.tpallow = setting_lower == "on"
+
+    try saved.put(ctx, player)
+
+    if saved.tpallow {
+        return Text.parse("<green>Teleport requests are now allowed.")
+    }
+
+    return Text.parse("<green>Teleport requests are now <red>denied.")
 }

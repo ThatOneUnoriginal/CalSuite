@@ -7,6 +7,7 @@ pub struct CustomCommands {
     saved: Saved
     sethome: Sethome
     home: Home
+    delhome: Delhome
 }
 
 @save(per: Owner.Player)
@@ -100,4 +101,23 @@ pub fn home(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! Text {
     try saved.put(ctx, player)
 
     return Text.parse("<green>Teleported to '{name}'!")
+}
+
+@command("delhome")
+pub fn delhome(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! Text {
+    let player = src.player() else {
+        fail Text.parse("<red>This command can only be run by a player.")
+    }
+
+    var saved = try Saved.of(ctx, player)
+
+    if not saved.home_location.contains(name) {
+        fail Text.parse("<red>Home '{name}' not found.")
+    }
+
+    _ = saved.home_location.remove(name)
+
+    try saved.put(ctx, player)
+
+    return Text.parse("<green>Home '{name}' deleted successfully.")
 }

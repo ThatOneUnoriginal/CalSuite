@@ -101,6 +101,14 @@ pub fn home(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! Text {
         pitch: home_location.pitch
     }
 
+    let destination_dimension = try ctx.world_name(world)
+    let user_location = try ctx.player_location(player)
+    let user_dimension = try ctx.world_name(World { raw: user_location.world })
+    
+    if destination_dimension != user_dimension {
+        fail Text.parse("<red>You cannot teleport to a home in a different dimension.")
+    }
+
     try ctx.player_teleport(player, destination)
 
     saved.last_run.insert(String(cooldown_key), now)

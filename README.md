@@ -9,8 +9,8 @@
 | `/sethome` | Save your current location as a named home. | `name` *(optional, default: `home`)* |
 | `/home` | Teleport to a saved home in the same dimension. | `name` *(optional, default: `home`)* |
 | `/deletehome` | Delete a saved home. | `name` *(optional, default: `home`)* |
-| `/teleportto` | Teleport to another player (only if they allow requests, same dimension only). | `target` *(required)* |
-| `/teleportrequests` | Enable or disable teleport requests from other players. | `setting` *(required: `on` \| `off`)* |
+| `/tp` | Teleport to another player (only if they allow requests, same dimension only). | `target` *(required)* |
+| `/tpreq` | Enable or disable teleport requests from other players. | `setting` *(required: `on` \| `off`)* |
 
 ## 🧭 Planned Commands
 
@@ -24,7 +24,7 @@
 
 ### 🛡️ Teleport Safety
 
-> Applies to `/sethome`, `/home`, and `/teleportto` (both requester and target, where relevant).
+> Applies to `/sethome`, `/home`, and `/tp` (both requester and target, where relevant).
 
 - [ ] Block teleport-related actions when the player is in combat (attacking users or non-passive mobs, or being attacked by users or non-passive mobs).
 - [ ] Block teleport-related actions when the player has recently died.
@@ -36,12 +36,12 @@
 
 ### 📬 Teleport Requests
 
-- [ ] Add a delay between command call and command execution for `/home` and `/teleportto`.
-- [ ] Add a request flow for `/teleportto` so the target can accept or reject specific requests.
+- [ ] Add a delay between command call and command execution for `/home` and `/tp`.
+- [ ] Add a request flow for `/tp` so the target can accept or reject specific requests.
 - [ ] Add commands for handling teleport requests (possible names: `/tpaccept`, `/tpdeny`).
 - [ ] Add a command to cancel an outgoing teleport request (possible name: `/tpcancel`).
 - [ ] Automatically cancel a teleport request if the target does not explicitly accept or deny it within a timeout.
-- [ ] Apply a cooldown for the target of `/teleportto`.
+- [ ] Apply a cooldown for the target of `/tp`.
 
 ### 🏠 Homes
 

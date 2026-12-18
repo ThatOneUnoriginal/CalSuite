@@ -33,6 +33,7 @@ pub struct CalSuite {
     home: Home
     deletehome: Deletehome
     tp: Tpuser
+    tpaccept: Tpaccept
     tpreq: Tpreq
 }
 
@@ -48,7 +49,8 @@ pub struct Saved {
     pub home_location: SortedMap<String, Place> = SortedMap<String, Place>(),
     pub last_run: SortedMap<String, i64> = SortedMap<String, i64>(),
     pub last_death: SortedMap<String, i64> = SortedMap<String, i64>(),
-    pub teleport_requests: bool = false
+    pub teleport_requests: bool = false,
+    pub incoming_tp_requests: SortedMap<String, i64> = SortedMap<String, i64>()
 }
 
 // Commands
@@ -192,7 +194,7 @@ pub fn tpuser(ctx: RegionCtx, src: Source, target: String) -> Text ! Text {
         fail Text.parse("<red>You cannot teleport to yourself.")
     }
 
-    let target_saved = try Saved.of(ctx, target_player)
+    var target_saved = try Saved.of(ctx, target_player)
 
     if not target_saved.teleport_requests {
         fail Text.parse("<red>{target} has disabled teleport requests. Teleport requests are denied by default. Ask them to use /tprequest on to enable them.")
@@ -208,16 +210,54 @@ pub fn tpuser(ctx: RegionCtx, src: Source, target: String) -> Text ! Text {
         fail Text.parse("<red>You cannot teleport to a player in a different dimension.")
     }
 
-    try ctx.player_teleport(player, target_location)
+    let player_name = try ctx.player_name(player)
+    let target_name = try ctx.player_name(target_player)
+
+    target_saved.incoming_tp_requests.insert(player_name.copy(), now)
+    try target_saved.put(ctx, target_player)
 
     saved.last_run.insert(cooldown_key, now)
+    try saved.put(ctx, player)
 
+    try send_player_message(ctx, target_player, "\{text:\"{player_name} has requested to teleport to you. Use /tpaccept {player_name} to accept.\",color:\"gold\"\}")
+
+    return Text.parse("<green>Teleport request sent to '{target_name}'. Waiting for acceptance.")
+}
+
+@command("tpaccept", aliases: "tpa")
+pub fn tpaccept(ctx: RegionCtx, src: Source, requester: String) -> Text ! Text {
+    let player = src.player() else {
+        fail Text.parse("<red>This command can only be run by a player.")
+    }
+
+    var saved = try Saved.of(ctx, player)
+
+    let requester_player = try ctx.player_by_name(requester)
+    let requester_name = try ctx.player_name(requester_player)
+
+    if not saved.incoming_tp_requests.contains(requester_name) {
+        fail Text.parse("<red>No pending teleport request from '{requester_name}'.")
+    }
+
+    let player_location = try get_player_location(ctx, player)
+    let player_dimension = try get_user_dimension(ctx, player_location)
+
+    let requester_location = try get_player_location(ctx, requester_player)
+    let requester_dimension = try get_user_dimension(ctx, requester_location)
+
+    if player_dimension != requester_dimension {
+        fail Text.parse("<red>You cannot accept a teleport request from a player in a different dimension.")
+    }
+
+    try ctx.player_teleport(requester_player, player_location)
+
+    _ = saved.incoming_tp_requests.remove(requester_name)
     try saved.put(ctx, player)
 
     let player_name = try ctx.player_name(player)
-    try send_player_message(ctx, target_player, "\{text:\"You have been teleported to by {player_name}! To disable teleport requests, use /tprequest off.\",color:\"green\"\}")
+    try send_player_message(ctx, requester_player, "\{text:\"{player_name} accepted your teleport request.\",color:\"green\"\}")
 
-    return Text.parse("<green>Teleported to '{target}'!")
+    return Text.parse("<green>Accepted teleport request from '{requester_name}'.")
 }
 
 @command("tprequest", aliases: "tpr")

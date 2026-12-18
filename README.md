@@ -9,8 +9,10 @@
 | `/sethome` | `/sh` | Save your current location as a named home. | `name` *(optional, default: `home`)* |
 | `/home` | `/hm` | Teleport to a saved home in the same dimension. | `name` *(optional, default: `home`)* |
 | `/deletehome` | `/delhome` | Delete a saved home. | `name` *(optional, default: `home`)* |
-| `/tpuser` | `/tpu` | Send a teleport request to another player (only if they allow requests, same dimension only). | `target` *(required)* |
+| `/tpuser` | `/tpu` | Send a teleport request to another player (only if they allow requests, same dimension only). Only one outgoing request can be pending at a time. | `target` *(required)*, `override` *(optional)* |
 | `/tpaccept` | `/tpa` | Accept a pending teleport request from another player. | `requester` *(required)* |
+| `/tpdeny` | `/tpd` | Deny a pending teleport request from another player. | `requester` *(required)* |
+| `/tpcancel` | `/tpc` | Cancel your pending teleport request to another player. | `target` *(required)* |
 | `/tprequest` | `/tpr` | Enable or disable teleport requests from other players. | `setting` *(required: `on` \| `off`)* |
 
 ## 🧭 Planned Commands
@@ -20,7 +22,6 @@
 | `/listhomes` | List all saved homes. | *(none)* |
 | `/homeinfo` | Show details for a saved home. | `name` *(required)* |
 | `/renamehome` | Rename an existing home. | `old_name` *(required)*, `new_name` *(required)* |
-| `/tpdeny` | Deny a teleport request from another player. | `<user>` *(required)* |
 | `/sharehome` | Share a home with another user, allowing them to teleport to it as though it were their own. If home limits are introduced, shared homes should have separate limits. Each user should have a limit on how many homes they can share and how many shared homes they can access. | `name` *(required)*, `<user>` *(required)* |
 | `/usharehome` | Remove a user's access to a previously shared home. | `name` *(required)*, `<user>` *(required)* |
 | `/ihome` | Send a user an invitation to visit a home. The invited user can teleport to the home, but it is not added to their shared homes. They cannot teleport to it again unless they receive another invitation. | `name` *(required)*, `<user>` *(required)* |
@@ -44,8 +45,8 @@
 
 - [ ] Add a delay between command call and command execution for `/home` and `/tpuser`.
 - [x] Add a request flow for `/tpuser` so the target can accept specific requests.
-- [ ] Add `/tpdeny <user>` to reject a teleport request.
-- [ ] Add a command to cancel an outgoing teleport request (possible name: `/tpcancel`).
+- [x] Add `/tpdeny <user>` to reject a teleport request.
+- [x] Add `/tpcancel <user>` to cancel an outgoing teleport request.
 - [ ] Automatically cancel a teleport request if the target does not explicitly accept or deny it within a timeout.
 - [ ] Apply a cooldown for the target of `/tpuser`.
 - [ ] Add a block command to prevent specific users from requesting teleports (possible name: `/tpblock <user>`).

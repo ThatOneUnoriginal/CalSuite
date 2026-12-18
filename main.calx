@@ -34,6 +34,8 @@ pub struct CalSuite {
     deletehome: Deletehome
     tp: Tpuser
     tpaccept: Tpaccept
+    tpdeny: Tpdeny
+    tpcancel: Tpcancel
     tpreq: Tpreq
 }
 
@@ -50,7 +52,8 @@ pub struct Saved {
     pub last_run: SortedMap<String, i64> = SortedMap<String, i64>(),
     pub last_death: SortedMap<String, i64> = SortedMap<String, i64>(),
     pub teleport_requests: bool = false,
-    pub incoming_tp_requests: SortedMap<String, i64> = SortedMap<String, i64>()
+    pub incoming_tp_requests: SortedMap<String, i64> = SortedMap<String, i64>(),
+    pub outgoing_tp_request: String = ""
 }
 
 // Commands
@@ -170,7 +173,7 @@ pub fn deletehome(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! 
 }
 
 @command("tpuser", aliases: "tpu")
-pub fn tpuser(ctx: RegionCtx, src: Source, target: String) -> Text ! Text {
+pub fn tpuser(ctx: RegionCtx, src: Source, target: String, mode: String = "") -> Text ! Text {
     let player = src.player() else {
         fail Text.parse("<red>This command can only be run by a player.")
     }
@@ -186,6 +189,24 @@ pub fn tpuser(ctx: RegionCtx, src: Source, target: String) -> Text ! Text {
 
     if cooldown_timer > 0 {
         fail Text.parse("<red>You must wait {cooldown_timer / 1000} before running this command again.")
+    }
+
+    let player_name = try ctx.player_name(player)
+
+    if saved.outgoing_tp_request != "" {
+        if mode.to_lower_root() != "override" {
+            fail Text.parse("<red>You already have a pending teleport request to '{saved.outgoing_tp_request}'. Use /tpcancel {saved.outgoing_tp_request} or /tpu {target} override.")
+        }
+
+        let old_target = saved.outgoing_tp_request.copy()
+        match ctx.player_by_name(old_target.copy()) {
+            ok(old_target_player) => {
+                var old_target_saved = try Saved.of(ctx, old_target_player)
+                _ = old_target_saved.incoming_tp_requests.remove(player_name)
+                try old_target_saved.put(ctx, old_target_player)
+            },
+            err(_e) => {}
+        }
     }
 
     let target_player = try ctx.player_by_name(target)
@@ -210,16 +231,16 @@ pub fn tpuser(ctx: RegionCtx, src: Source, target: String) -> Text ! Text {
         fail Text.parse("<red>You cannot teleport to a player in a different dimension.")
     }
 
-    let player_name = try ctx.player_name(player)
     let target_name = try ctx.player_name(target_player)
 
     target_saved.incoming_tp_requests.insert(player_name.copy(), now)
     try target_saved.put(ctx, target_player)
 
     saved.last_run.insert(cooldown_key, now)
+    saved.outgoing_tp_request = target_name.copy()
     try saved.put(ctx, player)
 
-    try send_player_message(ctx, target_player, "\{text:\"{player_name} has requested to teleport to you. Use /tpaccept {player_name} to accept.\",color:\"gold\"\}")
+    try send_player_message(ctx, target_player, "\{text:\"{player_name} has requested to teleport to you. Use /tpaccept {player_name} to accept or /tpdeny {player_name} to deny.\",color:\"gold\"\}")
 
     return Text.parse("<green>Teleport request sent to '{target_name}'. Waiting for acceptance.")
 }
@@ -239,6 +260,15 @@ pub fn tpaccept(ctx: RegionCtx, src: Source, requester: String) -> Text ! Text {
         fail Text.parse("<red>No pending teleport request from '{requester_name}'.")
     }
 
+    let player_name = try ctx.player_name(player)
+
+    var requester_saved = try Saved.of(ctx, requester_player)
+    if requester_saved.outgoing_tp_request != player_name {
+        _ = saved.incoming_tp_requests.remove(requester_name)
+        try saved.put(ctx, player)
+        fail Text.parse("<red>That teleport request is no longer valid.")
+    }
+
     let player_location = try get_player_location(ctx, player)
     let player_dimension = try get_user_dimension(ctx, player_location)
 
@@ -254,10 +284,72 @@ pub fn tpaccept(ctx: RegionCtx, src: Source, requester: String) -> Text ! Text {
     _ = saved.incoming_tp_requests.remove(requester_name)
     try saved.put(ctx, player)
 
-    let player_name = try ctx.player_name(player)
+    requester_saved.outgoing_tp_request = ""
+    try requester_saved.put(ctx, requester_player)
+
     try send_player_message(ctx, requester_player, "\{text:\"{player_name} accepted your teleport request.\",color:\"green\"\}")
 
     return Text.parse("<green>Accepted teleport request from '{requester_name}'.")
+}
+
+@command("tpdeny", aliases: "tpd")
+pub fn tpdeny(ctx: RegionCtx, src: Source, requester: String) -> Text ! Text {
+    let player = src.player() else {
+        fail Text.parse("<red>This command can only be run by a player.")
+    }
+
+    var saved = try Saved.of(ctx, player)
+
+    let requester_player = try ctx.player_by_name(requester)
+    let requester_name = try ctx.player_name(requester_player)
+
+    if not saved.incoming_tp_requests.contains(requester_name) {
+        fail Text.parse("<red>No pending teleport request from '{requester_name}'.")
+    }
+
+    let player_name = try ctx.player_name(player)
+
+    _ = saved.incoming_tp_requests.remove(requester_name)
+    try saved.put(ctx, player)
+
+    var requester_saved = try Saved.of(ctx, requester_player)
+    if requester_saved.outgoing_tp_request == player_name {
+        requester_saved.outgoing_tp_request = ""
+        try requester_saved.put(ctx, requester_player)
+    }
+
+    try send_player_message(ctx, requester_player, "\{text:\"{player_name} denied your teleport request.\",color:\"red\"\}")
+
+    return Text.parse("<green>Denied teleport request from '{requester_name}'.")
+}
+
+@command("tpcancel", aliases: "tpc")
+pub fn tpcancel(ctx: RegionCtx, src: Source, target: String) -> Text ! Text {
+    let player = src.player() else {
+        fail Text.parse("<red>This command can only be run by a player.")
+    }
+
+    var saved = try Saved.of(ctx, player)
+
+    let target_player = try ctx.player_by_name(target)
+    let target_name = try ctx.player_name(target_player)
+
+    if saved.outgoing_tp_request != target_name {
+        fail Text.parse("<red>You do not have a pending teleport request to '{target_name}'.")
+    }
+
+    let player_name = try ctx.player_name(player)
+
+    saved.outgoing_tp_request = ""
+    try saved.put(ctx, player)
+
+    var target_saved = try Saved.of(ctx, target_player)
+    _ = target_saved.incoming_tp_requests.remove(player_name)
+    try target_saved.put(ctx, target_player)
+
+    try send_player_message(ctx, target_player, "\{text:\"{player_name} cancelled their teleport request.\",color:\"yellow\"\}")
+
+    return Text.parse("<green>Cancelled teleport request to '{target_name}'.")
 }
 
 @command("tprequest", aliases: "tpr")

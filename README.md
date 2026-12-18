@@ -19,6 +19,12 @@
 | `/listhomes` | List all saved homes. | *(none)* |
 | `/homeinfo` | Show details for a saved home. | `name` *(required)* |
 | `/renamehome` | Rename an existing home. | `old_name` *(required)*, `new_name` *(required)* |
+| `/tpaccept` | Approve a teleport request from another player (instead of accepting automatically). | `<user>` *(required)* |
+| `/tpdeny` | Deny a teleport request from another player. | `<user>` *(required)* |
+| `/sharehome` | Share a home with another user, allowing them to teleport to it as though it were their own. If home limits are introduced, shared homes should have separate limits. Each user should have a limit on how many homes they can share and how many shared homes they can access. | `name` *(required)*, `<user>` *(required)* |
+| `/usharehome` | Remove a user's access to a previously shared home. | `name` *(required)*, `<user>` *(required)* |
+| `/ihome` | Send a user an invitation to visit a home. The invited user can teleport to the home, but it is not added to their shared homes. They cannot teleport to it again unless they receive another invitation. | `name` *(required)*, `<user>` *(required)* |
+| `/pvp` | Enable or disable player-vs-player combat (off by default; PVE unaffected). | `setting` *(required: `on` \| `off`)* |
 
 ## 🛠️ To Implement
 
@@ -38,12 +44,32 @@
 
 - [ ] Add a delay between command call and command execution for `/home` and `/tp`.
 - [ ] Add a request flow for `/tp` so the target can accept or reject specific requests.
-- [ ] Add commands for handling teleport requests (possible names: `/tpaccept`, `/tpdeny`).
+- [ ] Add commands for handling teleport requests (possible names: `/tpaccept <user>`, `/tpdeny <user>`).
 - [ ] Add a command to cancel an outgoing teleport request (possible name: `/tpcancel`).
 - [ ] Automatically cancel a teleport request if the target does not explicitly accept or deny it within a timeout.
 - [ ] Apply a cooldown for the target of `/tp`.
+- [ ] Add a block command to prevent specific users from requesting teleports (possible name: `/tpblock <user>`).
+- [ ] Add an unblock command to allow users back (possible name: `/tpublock <user>`).
+- [ ] Add a reverse teleport request feature where target can request teleport to requester (possible name: `/tphere <user>`).
 
 ### 🏠 Homes
 
-- [ ] Introduce a per-player limit for homes.
-- [ ] Allow users to share homes with others (shared homes would not count toward the normal home limit; may use separate limits for homes shared by a user and homes shared with a user).
+- [ ] Add `/listhomes` List all saved homes. Homes the user can teleport to will be highlighted. 
+- [ ] Add `/homeinfo <name>` Show details for a saved home.
+- [ ] Add `/renamehome <old_name> <new_name>` Rename an existing home.
+- [ ] Add per-player limit for homes. A per-user `/sethome` limit may be created (limit unset). Limits may also be per dimension, meaning the Overworld, Nether, and End could each have their own limit.
+- [ ] Add `/sharehome <name> <user>` Share a home with another user, allowing them to teleport to it as though it were their own. If home limits are introduced, shared homes should have separate limits. Each user should have a limit on how many homes they can share and how many shared homes they can access.
+- [ ] Add `/usharehome <name> <user>` Remove a user's access to a previously shared home.
+- [ ] Add `/ihome <name> <user>` Send a user an invitation to visit a home. The invited user can teleport to the home, but it is not added to their shared homes. They cannot teleport to it again unless they receive another invitation.
+
+### 🌌 Cross-Dimension Travel (Considered)
+
+- [ ] Optionally allow cross-dimension teleports for `/home` and `/tp`, with restrictions:
+  - The player must have already visited the destination dimension; teleport commands cannot be used to enter a dimension for the first time.
+  - Cross-dimension teleports may require a cost (likely a costly XP-point cost), keeping natural travel methods (Nether/End portals) as the default/expected path.
+
+### ⚔️ PVP
+
+- [ ] Add `/pvp <on|off>` toggle. PVP is off by default.
+  - When off, players cannot attack other players directly.
+  - PVE interactions are unaffected.

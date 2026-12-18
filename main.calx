@@ -16,6 +16,12 @@ fn get_player_location(ctx: RegionCtx, player: Player) -> Location ! Text {
     return try ctx.player_location(player)
 }
 
+fn send_player_message(ctx: RegionCtx, player: Player, snbt: String) ! Text {
+    var message = List<u8>()
+    encode_any(parse_snbt(snbt)!, mut message)
+    try ctx.player_send(player, message, false)
+}
+
 @plugin(id: "calsuite", name: "CalSuite", version: "0.1.0")
 pub struct CalSuite {
     saved: Saved
@@ -203,14 +209,7 @@ pub fn tpuser(ctx: RegionCtx, src: Source, target: String) -> Text ! Text {
     try saved.put(ctx, player)
 
     let player_name = try ctx.player_name(player)
-    var message = List<u8>()
-
-    encode_any(
-        parse_snbt("\{text:\"You have been teleported to by {player_name}! To disable teleport requests, use /tprequest off.\",color:\"green\"\}")!,
-        mut message
-    )
-
-    try ctx.player_send(target_player, message, false)
+    try send_player_message(ctx, target_player, "\{text:\"You have been teleported to by {player_name}! To disable teleport requests, use /tprequest off.\",color:\"green\"\}")
 
     return Text.parse("<green>Teleported to '{target}'!")
 }

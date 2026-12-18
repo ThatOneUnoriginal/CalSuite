@@ -18,7 +18,7 @@ pub struct Saved {
 @command("sethome")
 pub fn sethome(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! Text {
     let player = src.player() else {
-        fail Text.plain("This command can only be run by a player.")
+        fail Text.parse("<red>This command can only be run by a player.")
     }
 
     var saved = try Saved.of(ctx, player)
@@ -31,7 +31,7 @@ pub fn sethome(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! Tex
     let cooldown_timer = cooldown - (now - last_run)
 
     if cooldown_timer > 0 {
-        fail Text.plain("You must wait {cooldown_timer / 1000} before running this command again.")
+        fail Text.parse("<red>You must wait {cooldown_timer / 1000} before running this command again.")
     }
 
     let location = try ctx.player_location(player)
@@ -51,13 +51,13 @@ pub fn sethome(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! Tex
 
     try saved.put(ctx, player)
 
-    return Text.plain("Home '{name}' set successfully.")
+    return Text.parse("<green>Home '{name}' set successfully.")
 }
 
 @command("home")
 pub fn home(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! Text {
     let player = src.player() else {
-        fail Text.plain("This command can only be run by a player.")
+        fail Text.parse("<red>This command can only be run by a player.")
     }
 
     var saved = try Saved.of(ctx, player)
@@ -70,18 +70,18 @@ pub fn home(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! Text {
     let cooldown_timer = cooldown - (now - last_run)
 
     if cooldown_timer > 0 {
-        fail Text.plain("You must wait {cooldown_timer / 1000} before running this command again.")
+        fail Text.parse("<red>You must wait {cooldown_timer / 1000} before running this command again.")
     }
 
     if not saved.home_location.contains(name) {
-        fail Text.plain("Home '{name}' not found. Use /sethome to set a home.")
+        fail Text.parse("<red>Home '{name}' not found. Use /sethome to set a home.")
     }
 
     let home_location = saved.home_location[name].copy()
 
     let world = match ctx.world_by_name(home_location.world) {
         ok(world) => world,
-        err(_e) => fail Text.plain("The destination world is unavailable.")
+        err(_e) => fail Text.parse("<red>The destination world is unavailable.")
     }
 
     let destination = Location {
@@ -99,5 +99,5 @@ pub fn home(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! Text {
 
     try saved.put(ctx, player)
 
-    return Text.plain("Teleported to '{name}'!")
+    return Text.parse("<green>Teleported to '{name}'!")
 }

@@ -11,13 +11,27 @@ pub struct CustomCommands {
 
 @save(per: Owner.Player)
 pub struct Saved {
-    pub homes: SortedMap<String, Place> = SortedMap<String, Place>()
+    pub homes: SortedMap<String, Place> = SortedMap<String, Place>(),
+    pub last_run: SortedMap<String, i64> = SortedMap<String, i64>()
 }
 
 @command("sethome")
 pub fn sethome(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! Text {
     let player = src.player() else {
-        fail Text.plain("Only players can use this command.")
+        fail Text.plain("This command can only be run by a player.")
+    }
+
+    var saved = try Saved.of(ctx, player)
+
+    let last_run: i64 = saved.last_run.get(name) ?? 0
+    let now: i64 = try ctx.server_now_millis()
+
+    let cooldown: i64 = 60_000 // 60 seconds in milliseconds
+
+    let cooldown_timer = cooldown - ( now - last_run )
+
+    if cooldown_timer > 0 {
+        fail Text.plain("You must wait {cooldown_timer} before running this command again.")
     }
 
     let location = try ctx.player_location(player)
@@ -32,9 +46,9 @@ pub fn sethome(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! Tex
         pitch: location.pitch
     }
 
-    var saved = try Saved.of(ctx, player)
     saved.homes.insert(name.copy(), home)
+    saved.last_run.insert(name.copy(), now)
     try saved.put(ctx, player)
 
-    return Text.plain("Home {name} has been saved.")
+    return Text.plain("Home '{name}' set successfully.")
 }

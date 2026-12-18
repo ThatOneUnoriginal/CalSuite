@@ -1,13 +1,40 @@
-import calcite.{RegionCtx}
-import calcite.attrs.{command, plugin}
-import calcite.kit.{Source, Text}
+
+import calcite.{RegionCtx, World}
+import calcite.attrs.{Owner, command, plugin, save}
+import calcite.kit.{Place, Source, Text}
 
 @plugin(id: "custom-commands", name: "Custom Commands", version: "0.1.0")
 pub struct CustomCommands {
-    tree: Tree
+    saved: Saved
+    sethome: Sethome
 }
 
-@command("tree")
-pub fn tree(_ctx: RegionCtx, _src: Source) -> Text ! Text {
-    return Text.plain("[SERVER]: This is a test command and seeing this means it worked.")
+@save(per: Owner.Player)
+pub struct Saved {
+    pub homes: SortedMap<String, Place> = SortedMap<String, Place>()
+}
+
+@command("sethome")
+pub fn sethome(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! Text {
+    let player = src.player() else {
+        fail Text.plain("Only players can use this command.")
+    }
+
+    let location = try ctx.player_location(player)
+    let world = try ctx.world_name(World { raw: location.world })
+
+    let home = Place {
+        world: world,
+        x: location.x,
+        y: location.y,
+        z: location.z,
+        yaw: location.yaw,
+        pitch: location.pitch
+    }
+
+    var saved = try Saved.of(ctx, player)
+    saved.homes.insert(name.copy(), home)
+    try saved.put(ctx, player)
+
+    return Text.plain("Home {name} has been saved.")
 }

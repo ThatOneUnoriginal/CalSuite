@@ -1,5 +1,4 @@
 id = "custom_commands"
 version = "0.1.0"
 api_version = "1.0"
-capabilities = ["commands"]
-
+capabilities = ["commands", "persistence"]

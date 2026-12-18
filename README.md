@@ -1,4 +1,4 @@
-# Custom Commands
+# CalSuite
 
 > A lightweight Calcite plugin for Minecraft servers — simple, configurable player utilities built to grow.
 

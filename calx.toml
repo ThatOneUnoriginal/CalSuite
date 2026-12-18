@@ -1,5 +1,5 @@
 [package]
-name = "custom_commands"
+name = "calsuite"
 version = "0.1.0"
 allow_unsafe_modules = ["calcite.abi"]
 

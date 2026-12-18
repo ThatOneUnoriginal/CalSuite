@@ -4,8 +4,8 @@ import calcite.attrs.{Owner, command, plugin, save}
 import calcite.kit.{Place, Source, Text}
 import std.nbt.{parse_snbt, encode_any}
 
-@plugin(id: "custom-commands", name: "Custom Commands", version: "0.1.0")
-pub struct CustomCommands {
+@plugin(id: "calsuite", name: "CalSuite", version: "0.1.0")
+pub struct CalSuite {
     saved: Saved
     sethome: Sethome
     home: Home

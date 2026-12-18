@@ -10,14 +10,14 @@ pub struct CustomCommands {
     sethome: Sethome
     home: Home
     deletehome: Deletehome
-    tpto: Tpto
+    tp: Tp
     tpreq: Tpreq
 }
 
 pub struct Cooldowns {
     pub sethome: i64 = 60_000,
     pub home: i64 = 60_000,
-    pub tpto: i64 = 60_000,
+    pub tp: i64 = 60_000,
     pub death: i64 = 360_000,
 }
 
@@ -143,19 +143,19 @@ pub fn deletehome(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! 
     return Text.parse("<green>Home '{name}' deleted successfully.")
 }
 
-@command("tpto")
-pub fn tpto(ctx: RegionCtx, src: Source, target: String) -> Text ! Text {
+@command("tp")
+pub fn tp(ctx: RegionCtx, src: Source, target: String) -> Text ! Text {
     let player = src.player() else {
         fail Text.parse("<red>This command can only be run by a player.")
     }
 
     var saved = try Saved.of(ctx, player)
 
-    let cooldown_key = "tpto:{target}"
+    let cooldown_key = "tp:{target}"
     let last_run: i64 = saved.last_run.get(cooldown_key) ?? 0
     let now: i64 = try ctx.server_now_millis()
 
-    let cooldown: i64 = Cooldowns{}.tpto
+    let cooldown: i64 = Cooldowns{}.tp
     let cooldown_timer = cooldown - (now - last_run)
 
     if cooldown_timer > 0 {

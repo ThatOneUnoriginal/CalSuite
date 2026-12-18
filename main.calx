@@ -2,6 +2,7 @@
 import calcite.{Location, RegionCtx, World}
 import calcite.attrs.{Owner, command, plugin, save}
 import calcite.kit.{Place, Source, Text}
+import std.nbt.{parse_snbt, encode_any}
 
 @plugin(id: "custom-commands", name: "Custom Commands", version: "0.1.0")
 pub struct CustomCommands {
@@ -187,8 +188,17 @@ pub fn tpuser(ctx: RegionCtx, src: Source, target: String) -> Text ! Text {
     saved.last_run.insert(cooldown_key, now)
     try saved.put(ctx, player)
 
-    return Text.parse("<green>Teleported to '{target}'!")
-}
+    let player_name = try ctx.player_name(player)
+    var message = List<u8>()
+    encode_any(
+        parse_snbt("\{text:\"You have been teleported to by {player_name}! To disable teleport requests, use /tpallow off.\",color:\"green\"\}")!,
+        mut message
+    )
+
+    try ctx.player_send(target_player, message, false)
+
+        return Text.parse("<green>Teleported to '{target}'!")
+    }
 
 @command("tpallow")
 pub fn tpallow(ctx: RegionCtx, src: Source, setting: String) -> Text ! Text {

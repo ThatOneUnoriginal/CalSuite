@@ -4,6 +4,8 @@ import calcite.attrs.{Owner, command, plugin, save}
 import calcite.kit.{Place, Source, Text}
 import std.nbt.{parse_snbt, encode_any}
 
+// Utility Functions
+
 fn get_cooldown(last_run: i64, cooldown: i64, now: i64) -> i64 {
     return cooldown - (now - last_run)
 }
@@ -21,6 +23,8 @@ fn send_player_message(ctx: RegionCtx, player: Player, snbt: String) ! Text {
     encode_any(parse_snbt(snbt)!, mut message)
     try ctx.player_send(player, message, false)
 }
+
+// Plugin Definition, Cooldowns, and Saved Data
 
 @plugin(id: "calsuite", name: "CalSuite", version: "0.1.0")
 pub struct CalSuite {
@@ -46,6 +50,8 @@ pub struct Saved {
     pub last_death: SortedMap<String, i64> = SortedMap<String, i64>(),
     pub teleport_requests: bool = false
 }
+
+// Commands
 
 @command("sethome", aliases: "sh")
 pub fn sethome(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! Text {

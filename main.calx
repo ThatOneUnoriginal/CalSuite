@@ -1,5 +1,4 @@
-
-import calcite.{RegionCtx, World}
+import calcite.{Location, RegionCtx, World}
 import calcite.attrs.{Owner, command, plugin, save}
 import calcite.kit.{Place, Source, Text}
 
@@ -7,11 +6,12 @@ import calcite.kit.{Place, Source, Text}
 pub struct CustomCommands {
     saved: Saved
     sethome: Sethome
+    home: Home
 }
 
 @save(per: Owner.Player)
 pub struct Saved {
-    pub homes: SortedMap<String, Place> = SortedMap<String, Place>(),
+    pub home_location: SortedMap<String, Place> = SortedMap<String, Place>(),
     pub last_run: SortedMap<String, i64> = SortedMap<String, i64>()
 }
 
@@ -23,12 +23,12 @@ pub fn sethome(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! Tex
 
     var saved = try Saved.of(ctx, player)
 
-    let last_run: i64 = saved.last_run.get(name) ?? 0
+    let cooldown_key = "sethome:{name}"
+    let last_run: i64 = saved.last_run.get(cooldown_key) ?? 0
     let now: i64 = try ctx.server_now_millis()
 
-    let cooldown: i64 = 60_000 // 60 seconds in milliseconds
-
-    let cooldown_timer = cooldown - ( now - last_run )
+    let cooldown: i64 = 60_000
+    let cooldown_timer = cooldown - (now - last_run)
 
     if cooldown_timer > 0 {
         fail Text.plain("You must wait {cooldown_timer / 1000} before running this command again.")
@@ -37,7 +37,7 @@ pub fn sethome(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! Tex
     let location = try ctx.player_location(player)
     let world = try ctx.world_name(World { raw: location.world })
 
-    let home = Place {
+    let home_location = Place {
         world: world,
         x: location.x,
         y: location.y,
@@ -46,9 +46,58 @@ pub fn sethome(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! Tex
         pitch: location.pitch
     }
 
-    saved.homes.insert(name.copy(), home)
-    saved.last_run.insert(name.copy(), now)
+    saved.home_location.insert(name.copy(), home_location)
+    saved.last_run.insert(cooldown_key, now)
+
     try saved.put(ctx, player)
 
     return Text.plain("Home '{name}' set successfully.")
+}
+
+@command("home")
+pub fn home(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! Text {
+    let player = src.player() else {
+        fail Text.plain("This command can only be run by a player.")
+    }
+
+    var saved = try Saved.of(ctx, player)
+
+    let cooldown_key = "home"
+    let last_run: i64 = saved.last_run.get(cooldown_key) ?? 0
+    let now: i64 = try ctx.server_now_millis()
+
+    let cooldown: i64 = 60_000
+    let cooldown_timer = cooldown - (now - last_run)
+
+    if cooldown_timer > 0 {
+        fail Text.plain("You must wait {cooldown_timer / 1000} before running this command again.")
+    }
+
+    if not saved.home_location.contains(name) {
+        fail Text.plain("Home '{name}' not found. Use /sethome to set a home.")
+    }
+
+    let home_location = saved.home_location[name].copy()
+
+    let world = match ctx.world_by_name(home_location.world) {
+        ok(world) => world,
+        err(_e) => fail Text.plain("The destination world is unavailable.")
+    }
+
+    let destination = Location {
+        world: world.raw,
+        x: home_location.x,
+        y: home_location.y,
+        z: home_location.z,
+        yaw: home_location.yaw,
+        pitch: home_location.pitch
+    }
+
+    try ctx.player_teleport(player, destination)
+
+    saved.last_run.insert(String(cooldown_key), now)
+
+    try saved.put(ctx, player)
+
+    return Text.plain("Teleported to '{name}'!")
 }

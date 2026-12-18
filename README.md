@@ -4,13 +4,13 @@
 
 ## ✨ Current Commands
 
-| Command | What it does | Arguments |
-| --- | --- | --- |
-| `/sethome` | Save your current location as a named home. | `name` *(optional, default: `home`)* |
-| `/home` | Teleport to a saved home in the same dimension. | `name` *(optional, default: `home`)* |
-| `/deletehome` | Delete a saved home. | `name` *(optional, default: `home`)* |
-| `/tp` | Teleport to another player (only if they allow requests, same dimension only). | `target` *(required)* |
-| `/tpreq` | Enable or disable teleport requests from other players. | `setting` *(required: `on` \| `off`)* |
+| Command | Alias | What it does | Arguments |
+| --- | --- | --- | --- |
+| `/sethome` | `/sh` | Save your current location as a named home. | `name` *(optional, default: `home`)* |
+| `/home` | `/hm` | Teleport to a saved home in the same dimension. | `name` *(optional, default: `home`)* |
+| `/deletehome` | `/delhome` | Delete a saved home. | `name` *(optional, default: `home`)* |
+| `/tpuser` | `/tpu` | Teleport to another player (only if they allow requests, same dimension only). | `target` *(required)* |
+| `/tprequest` | `/tpr` | Enable or disable teleport requests from other players. | `setting` *(required: `on` \| `off`)* |
 
 ## 🧭 Planned Commands
 
@@ -30,7 +30,7 @@
 
 ### 🛡️ Teleport Safety
 
-> Applies to `/sethome`, `/home`, and `/tp` (both requester and target, where relevant).
+> Applies to `/sethome`, `/home`, and `/tpuser` (both requester and target, where relevant).
 
 - [ ] Block teleport-related actions when the player is in combat (attacking users or non-passive mobs, or being attacked by users or non-passive mobs).
 - [ ] Block teleport-related actions when the player has recently died.
@@ -42,12 +42,12 @@
 
 ### 📬 Teleport Requests
 
-- [ ] Add a delay between command call and command execution for `/home` and `/tp`.
-- [ ] Add a request flow for `/tp` so the target can accept or reject specific requests.
+- [ ] Add a delay between command call and command execution for `/home` and `/tpuser`.
+- [ ] Add a request flow for `/tpuser` so the target can accept or reject specific requests.
 - [ ] Add commands for handling teleport requests (possible names: `/tpaccept <user>`, `/tpdeny <user>`).
 - [ ] Add a command to cancel an outgoing teleport request (possible name: `/tpcancel`).
 - [ ] Automatically cancel a teleport request if the target does not explicitly accept or deny it within a timeout.
-- [ ] Apply a cooldown for the target of `/tp`.
+- [ ] Apply a cooldown for the target of `/tpuser`.
 - [ ] Add a block command to prevent specific users from requesting teleports (possible name: `/tpblock <user>`).
 - [ ] Add an unblock command to allow users back (possible name: `/tpublock <user>`).
 - [ ] Add a reverse teleport request feature where target can request teleport to requester (possible name: `/tphere <user>`).
@@ -64,7 +64,7 @@
 
 ### 🌌 Cross-Dimension Travel (Considered)
 
-- [ ] Optionally allow cross-dimension teleports for `/home` and `/tp`, with restrictions:
+- [ ] Optionally allow cross-dimension teleports for `/home` and `/tpuser`, with restrictions:
   - The player must have already visited the destination dimension; teleport commands cannot be used to enter a dimension for the first time.
   - Cross-dimension teleports may require a cost (likely a costly XP-point cost), keeping natural travel methods (Nether/End portals) as the default/expected path.
 

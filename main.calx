@@ -1,8 +1,20 @@
 
-import calcite.{Location, RegionCtx, World}
+import calcite.{Location, Player, RegionCtx, World}
 import calcite.attrs.{Owner, command, plugin, save}
 import calcite.kit.{Place, Source, Text}
 import std.nbt.{parse_snbt, encode_any}
+
+fn get_cooldown(last_run: i64, cooldown: i64, now: i64) -> i64 {
+    return cooldown - (now - last_run)
+}
+
+fn get_user_dimension(ctx: RegionCtx, location: Location) -> String ! Text {
+    return try ctx.world_name(World { raw: location.world })
+}
+
+fn get_player_location(ctx: RegionCtx, player: Player) -> Location ! Text {
+    return try ctx.player_location(player)
+}
 
 @plugin(id: "calsuite", name: "CalSuite", version: "0.1.0")
 pub struct CalSuite {
@@ -10,7 +22,7 @@ pub struct CalSuite {
     sethome: Sethome
     home: Home
     deletehome: Deletehome
-    tp: Tp
+    tp: Tpuser
     tpreq: Tpreq
 }
 
@@ -29,7 +41,7 @@ pub struct Saved {
     pub teleport_requests: bool = false
 }
 
-@command("sethome")
+@command("sethome", aliases: "sh")
 pub fn sethome(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! Text {
     let player = src.player() else {
         fail Text.parse("<red>This command can only be run by a player.")
@@ -42,14 +54,14 @@ pub fn sethome(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! Tex
     let now: i64 = try ctx.server_now_millis()
 
     let cooldown: i64 = Cooldowns{}.sethome
-    let cooldown_timer = cooldown - (now - last_run)
+    let cooldown_timer = get_cooldown(last_run, cooldown, now)
 
     if cooldown_timer > 0 {
         fail Text.parse("<red>You must wait {cooldown_timer / 1000} before running this command again.")
     }
 
-    let location = try ctx.player_location(player)
-    let world = try ctx.world_name(World { raw: location.world })
+    let location = try get_player_location(ctx, player)
+    let world = try get_user_dimension(ctx, location)
 
     let home_location = Place {
         world: world,
@@ -68,7 +80,7 @@ pub fn sethome(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! Tex
     return Text.parse("<green>Home '{name}' set successfully.")
 }
 
-@command("home")
+@command("home", aliases: "hm")
 pub fn home(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! Text {
     let player = src.player() else {
         fail Text.parse("<red>This command can only be run by a player.")
@@ -81,7 +93,7 @@ pub fn home(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! Text {
     let now: i64 = try ctx.server_now_millis()
 
     let cooldown: i64 = Cooldowns{}.home
-    let cooldown_timer = cooldown - (now - last_run)
+    let cooldown_timer = get_cooldown(last_run, cooldown, now)
 
     if cooldown_timer > 0 {
         fail Text.parse("<red>You must wait {cooldown_timer / 1000} before running this command again.")
@@ -107,9 +119,9 @@ pub fn home(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! Text {
         pitch: home_location.pitch
     }
 
-    let destination_dimension = try ctx.world_name(world)
-    let user_location = try ctx.player_location(player)
-    let user_dimension = try ctx.world_name(World { raw: user_location.world })
+    let user_location = try get_player_location(ctx, player)
+    let user_dimension = try get_user_dimension(ctx, user_location)
+    let destination_dimension = try get_user_dimension(ctx, destination)
 
     if destination_dimension != user_dimension {
         fail Text.parse("<red>You cannot teleport to a home in a different dimension.")
@@ -124,7 +136,7 @@ pub fn home(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! Text {
     return Text.parse("<green>Teleported to '{name}'!")
 }
 
-@command("deletehome")
+@command("deletehome", aliases: "delhome")
 pub fn deletehome(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! Text {
     let player = src.player() else {
         fail Text.parse("<red>This command can only be run by a player.")
@@ -143,8 +155,8 @@ pub fn deletehome(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! 
     return Text.parse("<green>Home '{name}' deleted successfully.")
 }
 
-@command("tp")
-pub fn tp(ctx: RegionCtx, src: Source, target: String) -> Text ! Text {
+@command("tpuser", aliases: "tpu")
+pub fn tpuser(ctx: RegionCtx, src: Source, target: String) -> Text ! Text {
     let player = src.player() else {
         fail Text.parse("<red>This command can only be run by a player.")
     }
@@ -156,7 +168,7 @@ pub fn tp(ctx: RegionCtx, src: Source, target: String) -> Text ! Text {
     let now: i64 = try ctx.server_now_millis()
 
     let cooldown: i64 = Cooldowns{}.tp
-    let cooldown_timer = cooldown - (now - last_run)
+    let cooldown_timer = get_cooldown(last_run, cooldown, now)
 
     if cooldown_timer > 0 {
         fail Text.parse("<red>You must wait {cooldown_timer / 1000} before running this command again.")
@@ -171,14 +183,14 @@ pub fn tp(ctx: RegionCtx, src: Source, target: String) -> Text ! Text {
     let target_saved = try Saved.of(ctx, target_player)
 
     if not target_saved.teleport_requests {
-        fail Text.parse("<red>{target} has disabled teleport requests. Teleport requests are denied by default. Ask them to use /teleportrequests on to enable them.")
+        fail Text.parse("<red>{target} has disabled teleport requests. Teleport requests are denied by default. Ask them to use /tprequest on to enable them.")
     }
 
-    let player_location = try ctx.player_location(player)
-    let player_dimension = try ctx.world_name(World { raw: player_location.world })
+    let player_location = try get_player_location(ctx, player)
+    let player_dimension = try get_user_dimension(ctx, player_location)
 
-    let target_location = try ctx.player_location(target_player)
-    let target_dimension = try ctx.world_name(World { raw: target_location.world })
+    let target_location = try get_player_location(ctx, target_player)
+    let target_dimension = try get_user_dimension(ctx, target_location)
 
     if player_dimension != target_dimension {
         fail Text.parse("<red>You cannot teleport to a player in a different dimension.")
@@ -194,7 +206,7 @@ pub fn tp(ctx: RegionCtx, src: Source, target: String) -> Text ! Text {
     var message = List<u8>()
 
     encode_any(
-        parse_snbt("\{text:\"You have been teleported to by {player_name}! To disable teleport requests, use /teleportrequests off.\",color:\"green\"\}")!,
+        parse_snbt("\{text:\"You have been teleported to by {player_name}! To disable teleport requests, use /tprequest off.\",color:\"green\"\}")!,
         mut message
     )
 
@@ -203,7 +215,7 @@ pub fn tp(ctx: RegionCtx, src: Source, target: String) -> Text ! Text {
     return Text.parse("<green>Teleported to '{target}'!")
 }
 
-@command("tpreq")
+@command("tprequest", aliases: "tpr")
 pub fn tpreq(ctx: RegionCtx, src: Source, setting: String) -> Text ! Text {
     let player = src.player() else {
         fail Text.parse("<red>This command can only be run by a player.")

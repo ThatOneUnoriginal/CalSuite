@@ -48,7 +48,7 @@
 - [x] Add `/tpdeny <user>` to reject a teleport request.
 - [x] Add `/tpcancel <user>` to cancel an outgoing teleport request.
 - [ ] Automatically cancel a teleport request if the target does not explicitly accept or deny it within a timeout.
-- [ ] Apply a cooldown for the target of `/tpuser`.
+- [x] Apply a cooldown for the target of `/tpuser`.
 - [ ] Add a block command to prevent specific users from requesting teleports (possible name: `/tpblock <user>`).
 - [ ] Add an unblock command to allow users back (possible name: `/tpublock <user>`).
 - [ ] Add a reverse teleport request feature where target can request teleport to requester (possible name: `/tphere <user>`).

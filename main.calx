@@ -1,8 +1,8 @@
 
-import calcite.{Location, Player, RegionCtx, World}
-import calcite.attrs.{Owner, command, plugin, save}
-import calcite.kit.{Place, Source, Text}
-import std.nbt.{parse_snbt, encode_any}
+import calcite.{AbiError, Location, Player, RegionCtx, World}
+import calcite.attrs.{Owner, command, on, plugin, save, session, task}
+import calcite.kit.{Event, Place, Source, TaskOn, Text}
+import std.nbt.{Tag, decode_any, encode_any, parse_snbt}
 
 // Utility Functions
 
@@ -29,11 +29,23 @@ fn send_player_message(ctx: RegionCtx, player: Player, snbt: String) ! Text {
 @plugin(id: "calsuite", name: "CalSuite", version: "0.1.0")
 pub struct CalSuite {
     saved: Saved
+    pending_teleport: PendingTeleport
     sethome: Sethome
     home: Home
     deletehome: Deletehome
     tp: Tpuser
+    tph: Tphere
+    tpaccept: Tpaccept
+    tpdeny: Tpdeny
+    tpcancel: Tpcancel
+    tplist: Tplist
     tpreq: Tpreq
+    blocktp: Blocktp
+    unblocktp: Unblocktp
+    tp_timeout: TpTimeout
+    tp_countdown: TpCountdown
+    on_player_join: OnPlayerJoin
+    on_player_quit: OnPlayerQuit
 }
 
 pub struct Cooldowns {
@@ -48,7 +60,16 @@ pub struct Saved {
     pub home_location: SortedMap<String, Place> = SortedMap<String, Place>(),
     pub last_run: SortedMap<String, i64> = SortedMap<String, i64>(),
     pub last_death: SortedMap<String, i64> = SortedMap<String, i64>(),
-    pub teleport_requests: bool = false
+    pub teleport_requests: bool = false,
+    pub incoming_tp_requests: SortedMap<String, i64> = SortedMap<String, i64>(),
+    pub outgoing_tp_request: String = ""
+    pub outgoing_tp_kind: String = ""
+    pub blocked_tp_users: SortedMap<String, bool> = SortedMap<String, bool>()
+}
+
+@session(per: Owner.Player)
+pub struct PendingTeleport {
+    pub seq: i64 = 0
 }
 
 // Commands
@@ -139,13 +160,19 @@ pub fn home(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! Text {
         fail Text.parse("<red>You cannot teleport to a home in a different dimension.")
     }
 
-    try ctx.player_teleport(player, destination)
-
     saved.last_run.insert(String(cooldown_key), now)
-
     try saved.put(ctx, player)
 
-    return Text.parse("<green>Teleported to '{name}'!")
+    var pending = try PendingTeleport.of(ctx, player)
+    pending.seq = pending.seq + 1
+    let seq = pending.seq
+    try pending.put(ctx, player)
+
+    let player_name = try ctx.player_name(player)
+    let captures = tp_countdown_captures(String("home"), player_name, String(""), name.copy(), String(""), seq, 4)
+    match TpCountdown.after(ctx, TaskOn.Player(player), 20, 0, captures) { ok(_t) => {}, err(_e) => {} }
+
+    return Text.parse("<yellow>Teleporting to '{name}' in 5 seconds...")
 }
 
 @command("deletehome", aliases: "delhome")
@@ -168,22 +195,39 @@ pub fn deletehome(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! 
 }
 
 @command("tpuser", aliases: "tpu")
-pub fn tpuser(ctx: RegionCtx, src: Source, target: String) -> Text ! Text {
+pub fn tpuser(ctx: RegionCtx, src: Source, target: String, mode: String = "") -> Text ! Text {
     let player = src.player() else {
         fail Text.parse("<red>This command can only be run by a player.")
     }
 
     var saved = try Saved.of(ctx, player)
 
-    let cooldown_key = "tp:{target}"
-    let last_run: i64 = saved.last_run.get(cooldown_key) ?? 0
     let now: i64 = try ctx.server_now_millis()
-
     let cooldown: i64 = Cooldowns{}.tp
-    let cooldown_timer = get_cooldown(last_run, cooldown, now)
 
-    if cooldown_timer > 0 {
-        fail Text.parse("<red>You must wait {cooldown_timer / 1000} before running this command again.")
+    let tp_lock_key = "tp_lock"
+    let self_tp_lock_last: i64 = saved.last_run.get(tp_lock_key) ?? 0
+    let self_tp_lock_timer = get_cooldown(self_tp_lock_last, cooldown, now)
+    if self_tp_lock_timer > 0 {
+        fail Text.parse("<red>You cannot send a teleport request because you have an active cooldown. Wait {self_tp_lock_timer / 1000}s.")
+    }
+
+    let player_name = try ctx.player_name(player)
+
+    if saved.outgoing_tp_request != "" {
+        if mode.to_lower_root() != "override" {
+            fail Text.parse("<red>You already have a pending teleport request to '{saved.outgoing_tp_request}'. Use /tpcancel or /tpu {target} override.")
+        }
+
+        let old_target = saved.outgoing_tp_request.copy()
+        match ctx.player_by_name(old_target.copy()) {
+            ok(old_target_player) => {
+                var old_target_saved = try Saved.of(ctx, old_target_player)
+                _ = old_target_saved.incoming_tp_requests.remove(player_name)
+                try old_target_saved.put(ctx, old_target_player)
+            },
+            err(_e) => {}
+        }
     }
 
     let target_player = try ctx.player_by_name(target)
@@ -192,10 +236,21 @@ pub fn tpuser(ctx: RegionCtx, src: Source, target: String) -> Text ! Text {
         fail Text.parse("<red>You cannot teleport to yourself.")
     }
 
-    let target_saved = try Saved.of(ctx, target_player)
+    let target_name = try ctx.player_name(target_player)
+    var target_saved = try Saved.of(ctx, target_player)
+
+    if saved.blocked_tp_users.contains(target_name) or target_saved.blocked_tp_users.contains(player_name) {
+        fail Text.parse("<red>Teleport requests between you and '{target_name}' are blocked.")
+    }
 
     if not target_saved.teleport_requests {
-        fail Text.parse("<red>{target} has disabled teleport requests. Teleport requests are denied by default. Ask them to use /tprequest on to enable them.")
+        fail Text.parse("<red>{target_name} has disabled teleport requests. Teleport requests are denied by default. Ask them to use /tprequest on to enable them.")
+    }
+
+    let target_tp_lock_last: i64 = target_saved.last_run.get(tp_lock_key) ?? 0
+    let target_tp_lock_timer = get_cooldown(target_tp_lock_last, cooldown, now)
+    if target_tp_lock_timer > 0 {
+        fail Text.parse("<red>{target_name} cannot be teleported to for {target_tp_lock_timer / 1000}s.")
     }
 
     let player_location = try get_player_location(ctx, player)
@@ -208,16 +263,410 @@ pub fn tpuser(ctx: RegionCtx, src: Source, target: String) -> Text ! Text {
         fail Text.parse("<red>You cannot teleport to a player in a different dimension.")
     }
 
-    try ctx.player_teleport(player, target_location)
+    target_saved.incoming_tp_requests.insert(player_name.copy(), now)
+    try target_saved.put(ctx, target_player)
 
-    saved.last_run.insert(cooldown_key, now)
-
+    saved.outgoing_tp_request = target_name.copy()
+    saved.outgoing_tp_kind = "to"
     try saved.put(ctx, player)
 
-    let player_name = try ctx.player_name(player)
-    try send_player_message(ctx, target_player, "\{text:\"You have been teleported to by {player_name}! To disable teleport requests, use /tprequest off.\",color:\"green\"\}")
+    let captures = tp_timeout_captures(player_name.copy(), target_name.copy(), now)
+    match TpTimeout.after(ctx, TaskOn.Player(target_player), 1200, 0, captures) { ok(_t) => {}, err(_e) => {} }
 
-    return Text.parse("<green>Teleported to '{target}'!")
+    try send_player_message(ctx, target_player, "\{text:\"{player_name} has requested to teleport to you. Use /tpaccept {player_name} to accept or /tpdeny {player_name} to deny. This request expires in 60 seconds.\",color:\"gold\"\}")
+    return Text.parse("<green>Teleport request sent to '{target_name}'. Waiting for acceptance (expires in 60 seconds).")
+}
+
+@command("tphere", aliases: "tph")
+pub fn tphere(ctx: RegionCtx, src: Source, target: String, mode: String = "") -> Text ! Text {
+    let player = src.player() else {
+        fail Text.parse("<red>This command can only be run by a player.")
+    }
+
+    var saved = try Saved.of(ctx, player)
+
+    let now: i64 = try ctx.server_now_millis()
+    let cooldown: i64 = Cooldowns{}.tp
+
+    let tp_lock_key = "tp_lock"
+    let self_tp_lock_last: i64 = saved.last_run.get(tp_lock_key) ?? 0
+    let self_tp_lock_timer = get_cooldown(self_tp_lock_last, cooldown, now)
+    if self_tp_lock_timer > 0 {
+        fail Text.parse("<red>You cannot send a teleport request because you have an active cooldown. Wait {self_tp_lock_timer / 1000}s.")
+    }
+
+    let player_name = try ctx.player_name(player)
+
+    if saved.outgoing_tp_request != "" {
+        if mode.to_lower_root() != "override" {
+            fail Text.parse("<red>You already have a pending teleport request to '{saved.outgoing_tp_request}'. Use /tpcancel or /tph {target} override.")
+        }
+
+        let old_target = saved.outgoing_tp_request.copy()
+        match ctx.player_by_name(old_target.copy()) {
+            ok(old_target_player) => {
+                var old_target_saved = try Saved.of(ctx, old_target_player)
+                _ = old_target_saved.incoming_tp_requests.remove(player_name)
+                try old_target_saved.put(ctx, old_target_player)
+            },
+            err(_e) => {}
+        }
+    }
+
+    let target_player = try ctx.player_by_name(target)
+
+    if target_player == player {
+        fail Text.parse("<red>You cannot teleport to yourself.")
+    }
+
+    let target_name = try ctx.player_name(target_player)
+    var target_saved = try Saved.of(ctx, target_player)
+
+    if saved.blocked_tp_users.contains(target_name) or target_saved.blocked_tp_users.contains(player_name) {
+        fail Text.parse("<red>Teleport requests between you and '{target_name}' are blocked.")
+    }
+
+    if not target_saved.teleport_requests {
+        fail Text.parse("<red>{target_name} has disabled teleport requests. Teleport requests are denied by default. Ask them to use /tprequest on to enable them.")
+    }
+
+    let target_tp_lock_last: i64 = target_saved.last_run.get(tp_lock_key) ?? 0
+    let target_tp_lock_timer = get_cooldown(target_tp_lock_last, cooldown, now)
+    if target_tp_lock_timer > 0 {
+        fail Text.parse("<red>{target_name} cannot be teleported to for {target_tp_lock_timer / 1000}s.")
+    }
+
+    let player_location = try get_player_location(ctx, player)
+    let player_dimension = try get_user_dimension(ctx, player_location)
+
+    let target_location = try get_player_location(ctx, target_player)
+    let target_dimension = try get_user_dimension(ctx, target_location)
+
+    if player_dimension != target_dimension {
+        fail Text.parse("<red>You cannot teleport a player in a different dimension.")
+    }
+
+    target_saved.incoming_tp_requests.insert(player_name.copy(), now)
+    try target_saved.put(ctx, target_player)
+
+    saved.outgoing_tp_request = target_name.copy()
+    saved.outgoing_tp_kind = "here"
+    try saved.put(ctx, player)
+
+    let captures = tp_timeout_captures(player_name.copy(), target_name.copy(), now)
+    match TpTimeout.after(ctx, TaskOn.Player(target_player), 1200, 0, captures) { ok(_t) => {}, err(_e) => {} }
+
+    try send_player_message(ctx, target_player, "\{text:\"{player_name} has requested that you teleport to them. Use /tpaccept {player_name} to accept or /tpdeny {player_name} to deny. This request expires in 60 seconds.\",color:\"gold\"\}")
+    return Text.parse("<green>Teleport-here request sent to '{target_name}'. Waiting for acceptance (expires in 60 seconds).")
+}
+
+@command("tpaccept", aliases: "tpa")
+pub fn tpaccept(ctx: RegionCtx, src: Source, requester: String) -> Text ! Text {
+    let player = src.player() else {
+        fail Text.parse("<red>This command can only be run by a player.")
+    }
+
+    var saved = try Saved.of(ctx, player)
+
+    let requester_player = try ctx.player_by_name(requester)
+    let requester_name = try ctx.player_name(requester_player)
+
+    if not saved.incoming_tp_requests.contains(requester_name) {
+        fail Text.parse("<red>No pending teleport request from '{requester_name}'.")
+    }
+
+    let player_name = try ctx.player_name(player)
+
+    var requester_saved = try Saved.of(ctx, requester_player)
+    if requester_saved.outgoing_tp_request != player_name {
+        _ = saved.incoming_tp_requests.remove(requester_name)
+        try saved.put(ctx, player)
+        fail Text.parse("<red>That teleport request is no longer valid.")
+    }
+
+    let now: i64 = try ctx.server_now_millis()
+    let cooldown: i64 = Cooldowns{}.tp
+    let tp_lock_key = "tp_lock"
+
+    let requester_lock_last: i64 = requester_saved.last_run.get(tp_lock_key) ?? 0
+    let requester_lock_timer = get_cooldown(requester_lock_last, cooldown, now)
+    if requester_lock_timer > 0 {
+        try send_player_message(ctx, requester_player, "\{text:\"Your teleport request to {player_name} could not be accepted because you have an active cooldown ({requester_lock_timer / 1000}s).\",color:\"red\"\}")
+        fail Text.parse("<red>You cannot accept {requester_name}'s teleport request because they have an active cooldown ({requester_lock_timer / 1000}s).")
+    }
+
+    let accepter_lock_last: i64 = saved.last_run.get(tp_lock_key) ?? 0
+    let accepter_lock_timer = get_cooldown(accepter_lock_last, cooldown, now)
+    if accepter_lock_timer > 0 {
+        fail Text.parse("<red>You cannot accept a teleport request because you have an active cooldown ({accepter_lock_timer / 1000}s).")
+    }
+
+    let player_location = try get_player_location(ctx, player)
+    let player_dimension = try get_user_dimension(ctx, player_location)
+
+    let requester_location = try get_player_location(ctx, requester_player)
+    let requester_dimension = try get_user_dimension(ctx, requester_location)
+
+    if player_dimension != requester_dimension {
+        fail Text.parse("<red>You cannot accept a teleport request from a player in a different dimension.")
+    }
+
+    let kind = requester_saved.outgoing_tp_kind.copy()
+    var moving_player = requester_player
+    var moving_name = requester_name.copy()
+    var other_player = player
+    var other_name = player_name.copy()
+    if kind == "here" {
+        moving_player = player
+        moving_name = player_name.copy()
+        other_player = requester_player
+        other_name = requester_name.copy()
+    }
+
+    _ = saved.incoming_tp_requests.remove(requester_name)
+
+    var dropped_incoming_names = List<String>()
+    for (name, _ts) in saved.incoming_tp_requests {
+        dropped_incoming_names.push(name.copy())
+    }
+
+    for dropped_name in dropped_incoming_names {
+        _ = saved.incoming_tp_requests.remove(dropped_name.copy())
+        match ctx.player_by_name(dropped_name.copy()) {
+            ok(dropped_player) => {
+                var dropped_saved = try Saved.of(ctx, dropped_player)
+                if dropped_saved.outgoing_tp_request == player_name {
+                    dropped_saved.outgoing_tp_request = ""
+                    dropped_saved.outgoing_tp_kind = ""
+                    try dropped_saved.put(ctx, dropped_player)
+                }
+                try send_player_message(ctx, dropped_player, "\{text:\"Your teleport request to {player_name} was dropped because they accepted another teleport.\",color:\"yellow\"\}")
+            },
+            err(_e) => {}
+        }
+    }
+
+    if saved.outgoing_tp_request != "" {
+        let outgoing_target_name = saved.outgoing_tp_request.copy()
+        if outgoing_target_name == requester_name {
+            _ = requester_saved.incoming_tp_requests.remove(player_name)
+        } else {
+            match ctx.player_by_name(outgoing_target_name.copy()) {
+                ok(outgoing_target_player) => {
+                    var outgoing_target_saved = try Saved.of(ctx, outgoing_target_player)
+                    _ = outgoing_target_saved.incoming_tp_requests.remove(player_name)
+                    try outgoing_target_saved.put(ctx, outgoing_target_player)
+
+                    try send_player_message(ctx, outgoing_target_player, "\{text:\"{player_name}'s teleport request to you was dropped because they accepted another teleport.\",color:\"yellow\"\}")
+                    try send_player_message(ctx, player, "\{text:\"Your pending teleport request to {outgoing_target_name} was dropped because you accepted {requester_name}'s teleport request.\",color:\"yellow\"\}")
+                },
+                err(_e) => {}
+            }
+        }
+        saved.outgoing_tp_request = ""
+        saved.outgoing_tp_kind = ""
+    }
+
+    var dropped_requester_names = List<String>()
+    for (name, _ts) in requester_saved.incoming_tp_requests {
+        if name != player_name {
+            dropped_requester_names.push(name.copy())
+        }
+    }
+
+    for dropped_name in dropped_requester_names {
+        _ = requester_saved.incoming_tp_requests.remove(dropped_name.copy())
+        match ctx.player_by_name(dropped_name.copy()) {
+            ok(dropped_player) => {
+                var dropped_saved = try Saved.of(ctx, dropped_player)
+                if dropped_saved.outgoing_tp_request == requester_name {
+                    dropped_saved.outgoing_tp_request = ""
+                    dropped_saved.outgoing_tp_kind = ""
+                    try dropped_saved.put(ctx, dropped_player)
+                }
+                try send_player_message(ctx, dropped_player, "\{text:\"Your teleport request to {requester_name} was dropped because they teleported to someone else.\",color:\"yellow\"\}")
+            },
+            err(_e) => {}
+        }
+    }
+
+    saved.last_run.insert(String(tp_lock_key), now)
+    try saved.put(ctx, player)
+
+    requester_saved.outgoing_tp_request = ""
+    requester_saved.outgoing_tp_kind = ""
+    requester_saved.last_run.insert(String(tp_lock_key), now)
+    try requester_saved.put(ctx, requester_player)
+
+    var pending = try PendingTeleport.of(ctx, moving_player)
+    pending.seq = pending.seq + 1
+    let seq = pending.seq
+    try pending.put(ctx, moving_player)
+
+    let start_msg = "\{text:\"Teleporting in 5 seconds...\",color:\"yellow\"\}"
+    try send_player_message(ctx, moving_player, start_msg)
+    try send_player_message(ctx, other_player, start_msg)
+
+    let captures = tp_countdown_captures(String("tp"), moving_name, other_name, String(""), kind.copy(), seq, 4)
+    match TpCountdown.after(ctx, TaskOn.Player(moving_player), 20, 0, captures) { ok(_t) => {}, err(_e) => {} }
+
+    try send_player_message(ctx, requester_player, "\{text:\"{player_name} accepted your teleport request.\",color:\"green\"\}")
+
+    return Text.parse("<green>Accepted teleport request from '{requester_name}'. Teleporting in 5 seconds...")
+}
+
+@command("tpdeny", aliases: "tpd")
+pub fn tpdeny(ctx: RegionCtx, src: Source, requester: String) -> Text ! Text {
+    let player = src.player() else {
+        fail Text.parse("<red>This command can only be run by a player.")
+    }
+
+    var saved = try Saved.of(ctx, player)
+
+    let requester_player = try ctx.player_by_name(requester)
+    let requester_name = try ctx.player_name(requester_player)
+
+    if not saved.incoming_tp_requests.contains(requester_name) {
+        fail Text.parse("<red>No pending teleport request from '{requester_name}'.")
+    }
+
+    let player_name = try ctx.player_name(player)
+    let now: i64 = try ctx.server_now_millis()
+
+    _ = saved.incoming_tp_requests.remove(requester_name)
+    try saved.put(ctx, player)
+
+    var requester_saved = try Saved.of(ctx, requester_player)
+    if requester_saved.outgoing_tp_request == player_name {
+        requester_saved.outgoing_tp_request = ""
+        requester_saved.outgoing_tp_kind = ""
+        requester_saved.last_run.insert(String("tp_lock"), now)
+        try requester_saved.put(ctx, requester_player)
+    }
+
+    try send_player_message(ctx, requester_player, "\{text:\"{player_name} denied your teleport request.\",color:\"red\"\}")
+
+    return Text.parse("<green>Denied teleport request from '{requester_name}'.")
+}
+
+@command("tpcancel", aliases: "tpc")
+pub fn tpcancel(ctx: RegionCtx, src: Source) -> Text ! Text {
+    let player = src.player() else {
+        fail Text.parse("<red>This command can only be run by a player.")
+    }
+
+    var saved = try Saved.of(ctx, player)
+
+    if saved.outgoing_tp_request == "" {
+        fail Text.parse("<red>You do not have a pending teleport request.")
+    }
+
+    let target_name = saved.outgoing_tp_request.copy()
+    let player_name = try ctx.player_name(player)
+
+    saved.outgoing_tp_request = ""
+    saved.outgoing_tp_kind = ""
+    try saved.put(ctx, player)
+
+    match ctx.player_by_name(target_name.copy()) {
+        ok(target_player) => {
+            var target_saved = try Saved.of(ctx, target_player)
+            _ = target_saved.incoming_tp_requests.remove(player_name)
+            try target_saved.put(ctx, target_player)
+            try send_player_message(ctx, target_player, "\{text:\"{player_name} cancelled their teleport request.\",color:\"yellow\"\}")
+        },
+        err(_e) => {}
+    }
+
+    return Text.parse("<green>Cancelled teleport request to '{target_name}'.")
+}
+
+@command("tplist", aliases: "tpl")
+pub fn tplist(ctx: RegionCtx, src: Source, filter: String = "all") -> Text ! Text {
+    let player = src.player() else {
+        fail Text.parse("<red>This command can only be run by a player.")
+    }
+
+    let saved = try Saved.of(ctx, player)
+    let filter_lower = filter.to_lower_root()
+
+    if filter_lower != "all" and filter_lower != "in" and filter_lower != "out" {
+        fail Text.parse("<red>Invalid filter. Use 'in', 'out', or 'all'.")
+    }
+
+    var lines = String("<gold>Teleport requests:</gold>")
+    var has_any = false
+
+    if filter_lower == "all" or filter_lower == "in" {
+        for (name, _ts) in saved.incoming_tp_requests {
+            lines = "{lines}\n<green><- {name}</green>"
+            has_any = true
+        }
+    }
+
+    if filter_lower == "all" or filter_lower == "out" {
+        if saved.outgoing_tp_request != "" {
+            if saved.outgoing_tp_kind == "here" {
+                lines = "{lines}\n<aqua>-> {saved.outgoing_tp_request} (here)</aqua>"
+            } else {
+                lines = "{lines}\n<aqua>-> {saved.outgoing_tp_request}</aqua>"
+            }
+            has_any = true
+        }
+    }
+
+    if not has_any {
+        if filter_lower == "in" {
+            return Text.parse("<yellow>No incoming teleport requests.")
+        }
+        if filter_lower == "out" {
+            return Text.parse("<yellow>No outgoing teleport requests.")
+        }
+        return Text.parse("<yellow>No pending teleport requests.")
+    }
+
+    return Text.parse(lines)
+}
+
+@command("blocktp", aliases: "btp")
+pub fn blocktp(ctx: RegionCtx, src: Source, target: String) -> Text ! Text {
+    let player = src.player() else {
+        fail Text.parse("<red>This command can only be run by a player.")
+    }
+
+    let target_player = try ctx.player_by_name(target)
+    let target_name = try ctx.player_name(target_player)
+    let player_name = try ctx.player_name(player)
+
+    if target_name == player_name {
+        fail Text.parse("<red>You cannot block yourself.")
+    }
+
+    var saved = try Saved.of(ctx, player)
+    saved.blocked_tp_users.insert(target_name.copy(), true)
+    try saved.put(ctx, player)
+
+    return Text.parse("<green>Blocked teleport requests between you and '{target_name}'.")
+}
+
+@command("unblocktp", aliases: "ubtp")
+pub fn unblocktp(ctx: RegionCtx, src: Source, target: String) -> Text ! Text {
+    let player = src.player() else {
+        fail Text.parse("<red>This command can only be run by a player.")
+    }
+
+    let target_player = try ctx.player_by_name(target)
+    let target_name = try ctx.player_name(target_player)
+
+    var saved = try Saved.of(ctx, player)
+    if not saved.blocked_tp_users.contains(target_name) {
+        fail Text.parse("<red>'{target_name}' is not blocked.")
+    }
+
+    _ = saved.blocked_tp_users.remove(target_name)
+    try saved.put(ctx, player)
+
+    return Text.parse("<green>Unblocked teleport requests between you and '{target_name}'.")
 }
 
 @command("tprequest", aliases: "tpr")
@@ -243,4 +692,384 @@ pub fn tpreq(ctx: RegionCtx, src: Source, setting: String) -> Text ! Text {
     }
 
     return Text.parse("<green>Teleport requests are now <red>denied.")
+}
+
+fn tp_countdown_captures(kind: String, player_name: String, other_name: String, home_name: String, tp_kind: String, seq: i64, remaining: i64) -> List<u8> {
+    var m = LinkedMap<String, Tag>()
+    m.insert(String("kind"), Tag.String(kind.copy()))
+    m.insert(String("player"), Tag.String(player_name.copy()))
+    m.insert(String("other"), Tag.String(other_name.copy()))
+    m.insert(String("home"), Tag.String(home_name.copy()))
+    m.insert(String("tp_kind"), Tag.String(tp_kind.copy()))
+    m.insert(String("seq"), Tag.Long(seq))
+    m.insert(String("remaining"), Tag.Long(remaining))
+    var bytes = List<u8>()
+    encode_any(Tag.Compound(m), mut bytes)
+    return bytes
+}
+
+@task
+pub fn tp_countdown(ctx: RegionCtx, captures: List<u8>) ! AbiError {
+    var at: usize = 0
+    let Tag.Compound(m) = match decode_any(captures, mut at) {
+        ok(tag) => tag,
+        err(_e) => return
+    } else return
+
+    let Tag.String(kind) = m.find("kind") else return
+    let Tag.String(player_name) = m.find("player") else return
+    let Tag.String(other_name) = m.find("other") else return
+    let Tag.String(home_name) = m.find("home") else return
+    let Tag.String(tp_kind) = m.find("tp_kind") else return
+    let Tag.Long(seq) = m.find("seq") else return
+    let Tag.Long(remaining) = m.find("remaining") else return
+
+    let player = match ctx.player_by_name(player_name.copy()) {
+        ok(p) => p,
+        err(_e) => {
+            if other_name != "" {
+                match ctx.player_by_name(other_name.copy()) {
+                    ok(other_player) => {
+                        match send_player_message(ctx, other_player, "\{text:\"Teleport cancelled: the other player left before the teleport.\",color:\"red\"\}") { ok => {}, err(_e2) => {} }
+                    },
+                    err(_e2) => {}
+                }
+            }
+            return
+        }
+    }
+
+    let pending = match PendingTeleport.of(ctx, player) {
+        ok(p) => p,
+        err(_e) => return
+    }
+    if pending.seq != seq {
+        return
+    }
+
+    if remaining > 0 {
+        let msg = "\{text:\"Teleporting in {remaining} seconds...\",color:\"yellow\"\}"
+        match send_player_message(ctx, player, msg) { ok => {}, err(_e) => {} }
+        if other_name != "" {
+            match ctx.player_by_name(other_name.copy()) {
+                ok(other_player) => {
+                    match send_player_message(ctx, other_player, msg) { ok => {}, err(_e) => {} }
+                },
+                err(_e) => {
+                    match send_player_message(ctx, player, "\{text:\"Teleport cancelled: the other player left before the teleport.\",color:\"red\"\}") { ok => {}, err(_e2) => {} }
+                    return
+                }
+            }
+        }
+
+        let next = tp_countdown_captures(kind.copy(), player_name.copy(), other_name.copy(), home_name.copy(), tp_kind.copy(), seq, remaining - 1)
+        match TpCountdown.after(ctx, TaskOn.Player(player), 20, 0, next) { ok(_t) => {}, err(_e) => {} }
+        return
+    }
+
+    if kind == "home" {
+        var saved = match Saved.of(ctx, player) {
+            ok(s) => s,
+            err(_e) => return
+        }
+        if not saved.home_location.contains(home_name) {
+            match send_player_message(ctx, player, "\{text:\"Teleport cancelled: home no longer exists.\",color:\"red\"\}") { ok => {}, err(_e) => {} }
+            return
+        }
+        let home_location = saved.home_location[home_name].copy()
+        let world = match ctx.world_by_name(home_location.world) {
+            ok(w) => w,
+            err(_e) => {
+                match send_player_message(ctx, player, "\{text:\"Teleport cancelled: destination world unavailable.\",color:\"red\"\}") { ok => {}, err(_e2) => {} }
+                return
+            }
+        }
+        let destination = Location {
+            world: world.raw,
+            x: home_location.x,
+            y: home_location.y,
+            z: home_location.z,
+            yaw: home_location.yaw,
+            pitch: home_location.pitch
+        }
+        let user_location = match get_player_location(ctx, player) {
+            ok(l) => l,
+            err(_e) => return
+        }
+        let user_dimension = match get_user_dimension(ctx, user_location) {
+            ok(d) => d,
+            err(_e) => return
+        }
+        let destination_dimension = match get_user_dimension(ctx, destination) {
+            ok(d) => d,
+            err(_e) => return
+        }
+        if destination_dimension != user_dimension {
+            match send_player_message(ctx, player, "\{text:\"Teleport cancelled: different dimension.\",color:\"red\"\}") { ok => {}, err(_e) => {} }
+            return
+        }
+        match ctx.player_teleport(player, destination) { ok => {}, err(_e) => return }
+        let now = match ctx.server_now_millis() { ok(n) => n, err(_e) => 0 }
+        saved.last_run.insert(String("home"), now)
+        match saved.put(ctx, player) { ok => {}, err(_e) => {} }
+        match send_player_message(ctx, player, "\{text:\"Teleported to '{home_name}'.\",color:\"green\"\}") { ok => {}, err(_e) => {} }
+        return
+    }
+
+    if kind == "tp" {
+        let other_player = match ctx.player_by_name(other_name.copy()) {
+            ok(p) => p,
+            err(_e) => {
+                match send_player_message(ctx, player, "\{text:\"Teleport cancelled: other player is no longer available.\",color:\"red\"\}") { ok => {}, err(_e2) => {} }
+                return
+            }
+        }
+
+        let player_location = match get_player_location(ctx, player) {
+            ok(l) => l,
+            err(_e) => return
+        }
+        let other_location = match get_player_location(ctx, other_player) {
+            ok(l) => l,
+            err(_e) => return
+        }
+        let player_dimension = match get_user_dimension(ctx, player_location) {
+            ok(d) => d,
+            err(_e) => return
+        }
+        let other_dimension = match get_user_dimension(ctx, other_location) {
+            ok(d) => d,
+            err(_e) => return
+        }
+        if player_dimension != other_dimension {
+            let msg = "\{text:\"Teleport cancelled: players are in different dimensions.\",color:\"red\"\}"
+            match send_player_message(ctx, player, msg) { ok => {}, err(_e) => {} }
+            match send_player_message(ctx, other_player, msg) { ok => {}, err(_e) => {} }
+            return
+        }
+
+        if tp_kind == "here" {
+            match ctx.player_teleport(player, other_location) { ok => {}, err(_e) => return }
+        } else {
+            match ctx.player_teleport(player, other_location) { ok => {}, err(_e) => return }
+        }
+        let msg = "\{text:\"Teleported.\",color:\"green\"\}"
+        match send_player_message(ctx, player, msg) { ok => {}, err(_e) => {} }
+        match send_player_message(ctx, other_player, msg) { ok => {}, err(_e) => {} }
+    }
+}
+
+fn tp_timeout_captures(requester: String, target: String, created_at: i64) -> List<u8> {
+    var m = LinkedMap<String, Tag>()
+    m.insert(String("requester"), Tag.String(requester.copy()))
+    m.insert(String("target"), Tag.String(target.copy()))
+    m.insert(String("created_at"), Tag.Long(created_at))
+    var bytes = List<u8>()
+    encode_any(Tag.Compound(m), mut bytes)
+    return bytes
+}
+
+@task
+pub fn tp_timeout(ctx: RegionCtx, captures: List<u8>) ! AbiError {
+    var at: usize = 0
+    let Tag.Compound(m) = match decode_any(captures, mut at) {
+        ok(tag) => tag,
+        err(_e) => return
+    } else return
+
+    let Tag.String(requester_name) = m.find("requester") else return
+    let Tag.String(target_name) = m.find("target") else return
+    let Tag.Long(created_at) = m.find("created_at") else return
+
+    let requester_player = match ctx.player_by_name(requester_name.copy()) {
+        ok(p) => p,
+        err(_e) => return
+    }
+    let target_player = match ctx.player_by_name(target_name.copy()) {
+        ok(p) => p,
+        err(_e) => return
+    }
+
+    let actual_requester_name = match ctx.player_name(requester_player) {
+        ok(n) => n,
+        err(_e) => return
+    }
+    let actual_target_name = match ctx.player_name(target_player) {
+        ok(n) => n,
+        err(_e) => return
+    }
+
+    var target_saved = match Saved.of(ctx, target_player) {
+        ok(s) => s,
+        err(_e) => return
+    }
+
+    let request_time = target_saved.incoming_tp_requests.get(actual_requester_name) ?? -1
+    if request_time != created_at {
+        return
+    }
+
+    var requester_saved = match Saved.of(ctx, requester_player) {
+        ok(s) => s,
+        err(_e) => return
+    }
+
+    if requester_saved.outgoing_tp_request != actual_target_name {
+        _ = target_saved.incoming_tp_requests.remove(actual_requester_name)
+        match target_saved.put(ctx, target_player) { ok => {}, err(_e) => {} }
+        return
+    }
+
+    _ = target_saved.incoming_tp_requests.remove(actual_requester_name)
+    match target_saved.put(ctx, target_player) { ok => {}, err(_e) => {} }
+
+    let now = match ctx.server_now_millis() {
+        ok(n) => n,
+        err(_e) => 0
+    }
+
+    requester_saved.outgoing_tp_request = ""
+    requester_saved.outgoing_tp_kind = ""
+    requester_saved.last_run.insert(String("tp_lock"), now)
+    match requester_saved.put(ctx, requester_player) { ok => {}, err(_e) => {} }
+
+    match send_player_message(ctx, target_player, "\{text:\"Teleport request from {actual_requester_name} expired.\",color:\"yellow\"\}") { ok => {}, err(_e) => {} }
+    match send_player_message(ctx, requester_player, "\{text:\"Your teleport request to {actual_target_name} expired.\",color:\"yellow\"\}") { ok => {}, err(_e) => {} }
+}
+
+@on("player_join")
+pub fn on_player_join(ctx: RegionCtx, e: Event) ! AbiError {
+    let player = e.player("player") else {
+        return
+    }
+
+    let player_name = match ctx.player_name(player) {
+        ok(name) => name,
+        err(_e) => return
+    }
+
+    var saved = match Saved.of(ctx, player) {
+        ok(s) => s,
+        err(_e) => return
+    }
+
+    if saved.outgoing_tp_request != "" {
+        let target_name = saved.outgoing_tp_request.copy()
+        match ctx.player_by_name(target_name.copy()) {
+            ok(target_player) => {
+                match Saved.of(ctx, target_player) {
+                    ok(target_saved_val) => {
+                        var target_saved = target_saved_val
+                        _ = target_saved.incoming_tp_requests.remove(player_name)
+                        match target_saved.put(ctx, target_player) { ok => {}, err(_e) => {} }
+                    },
+                    err(_e) => {}
+                }
+            },
+            err(_e) => {}
+        }
+        saved.outgoing_tp_request = ""
+        saved.outgoing_tp_kind = ""
+    }
+
+    var requester_names = List<String>()
+    for (name, _ts) in saved.incoming_tp_requests {
+        requester_names.push(name.copy())
+    }
+
+    for requester_name in requester_names {
+        _ = saved.incoming_tp_requests.remove(requester_name.copy())
+        match ctx.player_by_name(requester_name.copy()) {
+            ok(requester_player) => {
+                match Saved.of(ctx, requester_player) {
+                    ok(requester_saved_val) => {
+                        var requester_saved = requester_saved_val
+                        if requester_saved.outgoing_tp_request == player_name {
+                            requester_saved.outgoing_tp_request = ""
+                            requester_saved.outgoing_tp_kind = ""
+                            match requester_saved.put(ctx, requester_player) { ok => {}, err(_e) => {} }
+                        }
+                    },
+                    err(_e) => {}
+                }
+            },
+            err(_e) => {}
+        }
+    }
+
+    match saved.put(ctx, player) { ok => {}, err(_e) => {} }
+}
+
+@on("player_quit")
+pub fn on_player_quit(ctx: RegionCtx, e: Event) ! AbiError {
+    let player = e.player("player") else {
+        return
+    }
+
+    let player_name = match ctx.player_name(player) {
+        ok(name) => name,
+        err(_e) => return
+    }
+
+    var saved = match Saved.of(ctx, player) {
+        ok(s) => s,
+        err(_e) => return
+    }
+
+    if saved.outgoing_tp_request != "" {
+        let target_name = saved.outgoing_tp_request.copy()
+        match ctx.player_by_name(target_name.copy()) {
+            ok(target_player) => {
+                match Saved.of(ctx, target_player) {
+                    ok(target_saved_val) => {
+                        var target_saved = target_saved_val
+                        _ = target_saved.incoming_tp_requests.remove(player_name)
+                        match target_saved.put(ctx, target_player) { ok => {}, err(_e) => {} }
+                        match send_player_message(ctx, target_player, "\{text:\"{player_name}'s teleport request was cancelled because they left the server.\",color:\"yellow\"\}") { ok => {}, err(_e) => {} }
+                    },
+                    err(_e) => {}
+                }
+            },
+            err(_e) => {}
+        }
+        saved.outgoing_tp_request = ""
+        saved.outgoing_tp_kind = ""
+    }
+
+    var requester_names = List<String>()
+    for (name, _ts) in saved.incoming_tp_requests {
+        requester_names.push(name.copy())
+    }
+
+    for requester_name in requester_names {
+        _ = saved.incoming_tp_requests.remove(requester_name.copy())
+        match ctx.player_by_name(requester_name.copy()) {
+            ok(requester_player) => {
+                match Saved.of(ctx, requester_player) {
+                    ok(requester_saved_val) => {
+                        var requester_saved = requester_saved_val
+                        if requester_saved.outgoing_tp_request == player_name {
+                            requester_saved.outgoing_tp_request = ""
+                            requester_saved.outgoing_tp_kind = ""
+                            match requester_saved.put(ctx, requester_player) { ok => {}, err(_e) => {} }
+                        }
+                        match send_player_message(ctx, requester_player, "\{text:\"Your teleport request to {player_name} was cancelled because they left the server.\",color:\"yellow\"\}") { ok => {}, err(_e) => {} }
+                    },
+                    err(_e) => {}
+                }
+            },
+            err(_e) => {}
+        }
+    }
+
+    match PendingTeleport.of(ctx, player) {
+        ok(pending_val) => {
+            var pending = pending_val
+            pending.seq = pending.seq + 1
+            match pending.put(ctx, player) { ok => {}, err(_e) => {} }
+        },
+        err(_e) => {}
+    }
+
+    match saved.put(ctx, player) { ok => {}, err(_e) => {} }
 }

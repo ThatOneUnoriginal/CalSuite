@@ -33,6 +33,7 @@ pub struct CalSuite {
     sethome: Sethome
     home: Home
     deletehome: Deletehome
+    listhome: Listhome
     tp: Tpuser
     tph: Tphere
     tpaccept: Tpaccept
@@ -214,6 +215,45 @@ pub fn deletehome(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! 
     try saved.put(ctx, player)
 
     return Text.parse("<green>Home '{name}' deleted successfully.")
+}
+
+@command("listhome", aliases: "lhome")
+pub fn listhome(ctx: RegionCtx, src: Source) -> Text ! Text {
+    let player = src.player() else {
+        fail Text.parse("<red>This command can only be run by a player.")
+    }
+
+    let saved = try Saved.of(ctx, player)
+
+    if saved.home_location.len() == 0 {
+        return Text.parse("<yellow>You have no homes set.")
+    }
+
+    var lines = String("<gold>Your homes:</gold>")
+
+    for (name, place) in saved.home_location {
+        let world = place.world.copy()
+        let world_lower = world.to_lower_root()
+        var color = String("gray")
+        var dim_name = world.copy()
+
+        if world_lower.contains("overworld") {
+            color = String("green")
+            dim_name = String("Overworld")
+        } else if world_lower.contains("nether") {
+            color = String("red")
+            dim_name = String("Nether")
+        } else if world_lower.contains("end") {
+            color = String("light_purple")
+            dim_name = String("End")
+        } else if world_lower.starts_with("minecraft:") {
+            dim_name = world[10..].copy()
+        }
+
+        lines = "{lines}\n<{color}>- {name}</{color}> <dark_gray>({dim_name})</dark_gray>"
+    }
+
+    return Text.parse(lines)
 }
 
 @command("tpuser", aliases: "tpu")

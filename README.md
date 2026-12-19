@@ -9,6 +9,7 @@
 | `/sethome` | `/sh` | Save your current location as a named home (max 5 homes per player). Existing homes must be replaced with `override` or deleted first. | `name` *(optional, default: `home`)*, `override` *(optional)* |
 | `/home` | `/hm` | Teleport to a saved home in the same dimension. | `name` *(optional, default: `home`)* |
 | `/deletehome` | `/delhome` | Delete a saved home. | `name` *(optional, default: `home`)* |
+| `/listhome` | `/lhome` | List all saved homes (colored by dimension). | *(none)* |
 | `/tpuser` | `/tpu` | Send a teleport request to another player (request to teleport to them). Only one outgoing request (`/tpu` or `/tph`) can be pending at a time. Requests expire after 60 seconds if not answered. | `target` *(required)*, `override` *(optional)* |
 | `/tphere` | `/tph` | Send a teleport request asking another player to teleport to you. Uses the same request/cooldown rules as `/tpuser`. | `target` *(required)*, `override` *(optional)* |
 | `/tpaccept` | `/tpa` | Accept a pending teleport request from another player (teleports the correct player based on request type). | `requester` *(required)* |
@@ -23,7 +24,6 @@
 
 | Command | What it does | Arguments |
 | --- | --- | --- |
-| `/listhomes` | List all saved homes. | *(none)* |
 | `/homeinfo` | Show details for a saved home. | `name` *(required)* |
 | `/renamehome` | Rename an existing home. | `old_name` *(required)*, `new_name` *(required)* |
 | `/sharehome` | Share a home with another user, allowing them to teleport to it as though it were their own. If home limits are introduced, shared homes should have separate limits. Each user should have a limit on how many homes they can share and how many shared homes they can access. | `name` *(required)*, `<user>` *(required)* |
@@ -61,7 +61,7 @@
 
 ### 🏠 Homes
 
-- [ ] Add `/listhomes` List all saved homes. Homes the user can teleport to will be highlighted. 
+- [x] Add `/listhome` (alias `/lhome`) to list all saved homes, colored by dimension.
 - [ ] Add `/homeinfo <name>` Show details for a saved home.
 - [ ] Add `/renamehome <old_name> <new_name>` Rename an existing home.
 - [x] Add per-player limit for homes (max 5). A per-user `/sethome` limit may be created (limit unset). Limits may also be per dimension, meaning the Overworld, Nether, and End could each have their own limit.

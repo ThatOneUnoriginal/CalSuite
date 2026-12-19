@@ -83,6 +83,11 @@ pub fn sethome(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! Tex
 
     var saved = try Saved.of(ctx, player)
 
+    let max_homes: usize = 5
+    if not saved.home_location.contains(name) and saved.home_location.len() >= max_homes {
+        fail Text.parse("<red>You have reached the maximum of {max_homes} homes. Delete a home before setting a new one.")
+    }
+
     let cooldown_key = "sethome:{name}"
     let last_run: i64 = saved.last_run.get(cooldown_key) ?? 0
     let now: i64 = try ctx.server_now_millis()

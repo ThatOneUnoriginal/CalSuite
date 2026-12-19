@@ -6,7 +6,7 @@
 
 | Command | Alias | What it does | Arguments |
 | --- | --- | --- | --- |
-| `/sethome` | `/sh` | Save your current location as a named home. | `name` *(optional, default: `home`)* |
+| `/sethome` | `/sh` | Save your current location as a named home (max 5 homes per player). | `name` *(optional, default: `home`)* |
 | `/home` | `/hm` | Teleport to a saved home in the same dimension. | `name` *(optional, default: `home`)* |
 | `/deletehome` | `/delhome` | Delete a saved home. | `name` *(optional, default: `home`)* |
 | `/tpuser` | `/tpu` | Send a teleport request to another player (request to teleport to them). Only one outgoing request (`/tpu` or `/tph`) can be pending at a time. Requests expire after 60 seconds if not answered. | `target` *(required)*, `override` *(optional)* |
@@ -64,7 +64,7 @@
 - [ ] Add `/listhomes` List all saved homes. Homes the user can teleport to will be highlighted. 
 - [ ] Add `/homeinfo <name>` Show details for a saved home.
 - [ ] Add `/renamehome <old_name> <new_name>` Rename an existing home.
-- [ ] Add per-player limit for homes. A per-user `/sethome` limit may be created (limit unset). Limits may also be per dimension, meaning the Overworld, Nether, and End could each have their own limit.
+- [x] Add per-player limit for homes (max 5). A per-user `/sethome` limit may be created (limit unset). Limits may also be per dimension, meaning the Overworld, Nether, and End could each have their own limit.
 - [ ] Add `/sharehome <name> <user>` Share a home with another user, allowing them to teleport to it as though it were their own. If home limits are introduced, shared homes should have separate limits. Each user should have a limit on how many homes they can share and how many shared homes they can access.
 - [ ] Add `/usharehome <name> <user>` Remove a user's access to a previously shared home.
 - [ ] Add `/ihome <name> <user>` Send a user an invitation to visit a home. The invited user can teleport to the home, but it is not added to their shared homes. They cannot teleport to it again unless they receive another invitation.

@@ -1,8 +1,8 @@
 
 import calcite.{AbiError, Location, Player, RegionCtx, World}
-import calcite.attrs.{Owner, command, on, plugin, save}
-import calcite.kit.{Event, Place, Source, Text}
-import std.nbt.{parse_snbt, encode_any}
+import calcite.attrs.{Owner, command, on, plugin, save, task}
+import calcite.kit.{Event, Place, Source, TaskOn, Text}
+import std.nbt.{Tag, decode_any, encode_any, parse_snbt}
 
 // Utility Functions
 
@@ -38,6 +38,7 @@ pub struct CalSuite {
     tpcancel: Tpcancel
     tplist: Tplist
     tpreq: Tpreq
+    tp_timeout: TpTimeout
     on_player_join: OnPlayerJoin
     on_player_quit: OnPlayerQuit
 }
@@ -183,16 +184,8 @@ pub fn tpuser(ctx: RegionCtx, src: Source, target: String, mode: String = "") ->
 
     var saved = try Saved.of(ctx, player)
 
-    let cooldown_key = "tp:{target}"
-    let last_run: i64 = saved.last_run.get(cooldown_key) ?? 0
     let now: i64 = try ctx.server_now_millis()
-
     let cooldown: i64 = Cooldowns{}.tp
-    let cooldown_timer = get_cooldown(last_run, cooldown, now)
-
-    if cooldown_timer > 0 {
-        fail Text.parse("<red>You must wait {cooldown_timer / 1000} before running this command again.")
-    }
 
     let tp_lock_key = "tp_lock"
     let self_tp_lock_last: i64 = saved.last_run.get(tp_lock_key) ?? 0
@@ -251,13 +244,14 @@ pub fn tpuser(ctx: RegionCtx, src: Source, target: String, mode: String = "") ->
     target_saved.incoming_tp_requests.insert(player_name.copy(), now)
     try target_saved.put(ctx, target_player)
 
-    saved.last_run.insert(cooldown_key, now)
     saved.outgoing_tp_request = target_name.copy()
     try saved.put(ctx, player)
 
-    try send_player_message(ctx, target_player, "\{text:\"{player_name} has requested to teleport to you. Use /tpaccept {player_name} to accept or /tpdeny {player_name} to deny.\",color:\"gold\"\}")
+    let captures = tp_timeout_captures(player_name.copy(), target_name.copy(), now)
+    match TpTimeout.after(ctx, TaskOn.Player(target_player), 1200, 0, captures) { ok(_t) => {}, err(_e) => {} }
 
-    return Text.parse("<green>Teleport request sent to '{target_name}'. Waiting for acceptance.")
+    try send_player_message(ctx, target_player, "\{text:\"{player_name} has requested to teleport to you. Use /tpaccept {player_name} to accept or /tpdeny {player_name} to deny. This request expires in 60 seconds.\",color:\"gold\"\}")
+    return Text.parse("<green>Teleport request sent to '{target_name}'. Waiting for acceptance (expires in 60 seconds).")
 }
 
 @command("tpaccept", aliases: "tpa")
@@ -405,6 +399,7 @@ pub fn tpdeny(ctx: RegionCtx, src: Source, requester: String) -> Text ! Text {
     }
 
     let player_name = try ctx.player_name(player)
+    let now: i64 = try ctx.server_now_millis()
 
     _ = saved.incoming_tp_requests.remove(requester_name)
     try saved.put(ctx, player)
@@ -412,6 +407,7 @@ pub fn tpdeny(ctx: RegionCtx, src: Source, requester: String) -> Text ! Text {
     var requester_saved = try Saved.of(ctx, requester_player)
     if requester_saved.outgoing_tp_request == player_name {
         requester_saved.outgoing_tp_request = ""
+        requester_saved.last_run.insert(String("tp_lock"), now)
         try requester_saved.put(ctx, requester_player)
     }
 
@@ -515,6 +511,83 @@ pub fn tpreq(ctx: RegionCtx, src: Source, setting: String) -> Text ! Text {
     }
 
     return Text.parse("<green>Teleport requests are now <red>denied.")
+}
+
+fn tp_timeout_captures(requester: String, target: String, created_at: i64) -> List<u8> {
+    var m = LinkedMap<String, Tag>()
+    m.insert(String("requester"), Tag.String(requester.copy()))
+    m.insert(String("target"), Tag.String(target.copy()))
+    m.insert(String("created_at"), Tag.Long(created_at))
+    var bytes = List<u8>()
+    encode_any(Tag.Compound(m), mut bytes)
+    return bytes
+}
+
+@task
+pub fn tp_timeout(ctx: RegionCtx, captures: List<u8>) ! AbiError {
+    var at: usize = 0
+    let Tag.Compound(m) = match decode_any(captures, mut at) {
+        ok(tag) => tag,
+        err(_e) => return
+    } else return
+
+    let Tag.String(requester_name) = m.find("requester") else return
+    let Tag.String(target_name) = m.find("target") else return
+    let Tag.Long(created_at) = m.find("created_at") else return
+
+    let requester_player = match ctx.player_by_name(requester_name.copy()) {
+        ok(p) => p,
+        err(_e) => return
+    }
+    let target_player = match ctx.player_by_name(target_name.copy()) {
+        ok(p) => p,
+        err(_e) => return
+    }
+
+    let actual_requester_name = match ctx.player_name(requester_player) {
+        ok(n) => n,
+        err(_e) => return
+    }
+    let actual_target_name = match ctx.player_name(target_player) {
+        ok(n) => n,
+        err(_e) => return
+    }
+
+    var target_saved = match Saved.of(ctx, target_player) {
+        ok(s) => s,
+        err(_e) => return
+    }
+
+    let request_time = target_saved.incoming_tp_requests.get(actual_requester_name) ?? -1
+    if request_time != created_at {
+        return
+    }
+
+    var requester_saved = match Saved.of(ctx, requester_player) {
+        ok(s) => s,
+        err(_e) => return
+    }
+
+    if requester_saved.outgoing_tp_request != actual_target_name {
+        _ = target_saved.incoming_tp_requests.remove(actual_requester_name)
+        match target_saved.put(ctx, target_player) { ok => {}, err(_e) => {} }
+        return
+    }
+
+    _ = target_saved.incoming_tp_requests.remove(actual_requester_name)
+    match target_saved.put(ctx, target_player) { ok => {}, err(_e) => {} }
+
+    let now = match ctx.server_now_millis() {
+        ok(n) => n,
+        err(_e) => 0
+    }
+
+    requester_saved.outgoing_tp_request = ""
+    requester_saved.last_run.insert(String("tp_lock"), now)
+    match requester_saved.put(ctx, requester_player) { ok => {}, err(_e) => {} }
+
+    match send_player_message(ctx, target_player, "\{text:\"Teleport request from {actual_requester_name} expired.\",color:\"yellow\"\}") { ok => {}, err(_e) => {} }
+    match send_player_message(ctx, requester_player, "\{text:\"Your teleport request to {actual_target_name} expired.\",color:\"yellow\"\}") { ok => {}, err(_e) => {} }
 }
 
 @on("player_join")

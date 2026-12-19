@@ -1,7 +1,7 @@
 
-import calcite.{Location, Player, RegionCtx, World}
-import calcite.attrs.{Owner, command, plugin, save}
-import calcite.kit.{Place, Source, Text}
+import calcite.{AbiError, Location, Player, RegionCtx, World}
+import calcite.attrs.{Owner, command, on, plugin, save}
+import calcite.kit.{Event, Place, Source, Text}
 import std.nbt.{parse_snbt, encode_any}
 
 // Utility Functions
@@ -37,6 +37,8 @@ pub struct CalSuite {
     tpdeny: Tpdeny
     tpcancel: Tpcancel
     tpreq: Tpreq
+    on_player_join: OnPlayerJoin
+    on_player_quit: OnPlayerQuit
 }
 
 pub struct Cooldowns {
@@ -319,6 +321,27 @@ pub fn tpaccept(ctx: RegionCtx, src: Source, requester: String) -> Text ! Text {
     try ctx.player_teleport(requester_player, player_location)
 
     _ = saved.incoming_tp_requests.remove(requester_name)
+
+    if saved.outgoing_tp_request != "" {
+        let outgoing_target_name = saved.outgoing_tp_request.copy()
+        if outgoing_target_name == requester_name {
+            _ = requester_saved.incoming_tp_requests.remove(player_name)
+        } else {
+            match ctx.player_by_name(outgoing_target_name.copy()) {
+                ok(outgoing_target_player) => {
+                    var outgoing_target_saved = try Saved.of(ctx, outgoing_target_player)
+                    _ = outgoing_target_saved.incoming_tp_requests.remove(player_name)
+                    try outgoing_target_saved.put(ctx, outgoing_target_player)
+
+                    try send_player_message(ctx, outgoing_target_player, "\{text:\"{player_name}'s teleport request to you was dropped because they accepted another teleport.\",color:\"yellow\"\}")
+                    try send_player_message(ctx, player, "\{text:\"Your pending teleport request to {outgoing_target_name} was dropped because you accepted {requester_name}'s teleport request.\",color:\"yellow\"\}")
+                },
+                err(_e) => {}
+            }
+        }
+        saved.outgoing_tp_request = ""
+    }
+
     saved.last_run.insert(String(tp_lock_key), now)
     try saved.put(ctx, player)
 
@@ -414,4 +437,128 @@ pub fn tpreq(ctx: RegionCtx, src: Source, setting: String) -> Text ! Text {
     }
 
     return Text.parse("<green>Teleport requests are now <red>denied.")
+}
+
+@on("player_join")
+pub fn on_player_join(ctx: RegionCtx, e: Event) ! AbiError {
+    let player = e.player("player") else {
+        return
+    }
+
+    let player_name = match ctx.player_name(player) {
+        ok(name) => name,
+        err(_e) => return
+    }
+
+    var saved = match Saved.of(ctx, player) {
+        ok(s) => s,
+        err(_e) => return
+    }
+
+    if saved.outgoing_tp_request != "" {
+        let target_name = saved.outgoing_tp_request.copy()
+        match ctx.player_by_name(target_name.copy()) {
+            ok(target_player) => {
+                match Saved.of(ctx, target_player) {
+                    ok(target_saved_val) => {
+                        var target_saved = target_saved_val
+                        _ = target_saved.incoming_tp_requests.remove(player_name)
+                        match target_saved.put(ctx, target_player) { ok => {}, err(_e) => {} }
+                    },
+                    err(_e) => {}
+                }
+            },
+            err(_e) => {}
+        }
+        saved.outgoing_tp_request = ""
+    }
+
+    var requester_names = List<String>()
+    for (name, _ts) in saved.incoming_tp_requests {
+        requester_names.push(name.copy())
+    }
+
+    for requester_name in requester_names {
+        _ = saved.incoming_tp_requests.remove(requester_name.copy())
+        match ctx.player_by_name(requester_name.copy()) {
+            ok(requester_player) => {
+                match Saved.of(ctx, requester_player) {
+                    ok(requester_saved_val) => {
+                        var requester_saved = requester_saved_val
+                        if requester_saved.outgoing_tp_request == player_name {
+                            requester_saved.outgoing_tp_request = ""
+                            match requester_saved.put(ctx, requester_player) { ok => {}, err(_e) => {} }
+                        }
+                    },
+                    err(_e) => {}
+                }
+            },
+            err(_e) => {}
+        }
+    }
+
+    match saved.put(ctx, player) { ok => {}, err(_e) => {} }
+}
+
+@on("player_quit")
+pub fn on_player_quit(ctx: RegionCtx, e: Event) ! AbiError {
+    let player = e.player("player") else {
+        return
+    }
+
+    let player_name = match ctx.player_name(player) {
+        ok(name) => name,
+        err(_e) => return
+    }
+
+    var saved = match Saved.of(ctx, player) {
+        ok(s) => s,
+        err(_e) => return
+    }
+
+    if saved.outgoing_tp_request != "" {
+        let target_name = saved.outgoing_tp_request.copy()
+        match ctx.player_by_name(target_name.copy()) {
+            ok(target_player) => {
+                match Saved.of(ctx, target_player) {
+                    ok(target_saved_val) => {
+                        var target_saved = target_saved_val
+                        _ = target_saved.incoming_tp_requests.remove(player_name)
+                        match target_saved.put(ctx, target_player) { ok => {}, err(_e) => {} }
+                        match send_player_message(ctx, target_player, "\{text:\"{player_name}'s teleport request was cancelled because they left the server.\",color:\"yellow\"\}") { ok => {}, err(_e) => {} }
+                    },
+                    err(_e) => {}
+                }
+            },
+            err(_e) => {}
+        }
+        saved.outgoing_tp_request = ""
+    }
+
+    var requester_names = List<String>()
+    for (name, _ts) in saved.incoming_tp_requests {
+        requester_names.push(name.copy())
+    }
+
+    for requester_name in requester_names {
+        _ = saved.incoming_tp_requests.remove(requester_name.copy())
+        match ctx.player_by_name(requester_name.copy()) {
+            ok(requester_player) => {
+                match Saved.of(ctx, requester_player) {
+                    ok(requester_saved_val) => {
+                        var requester_saved = requester_saved_val
+                        if requester_saved.outgoing_tp_request == player_name {
+                            requester_saved.outgoing_tp_request = ""
+                            match requester_saved.put(ctx, requester_player) { ok => {}, err(_e) => {} }
+                        }
+                        match send_player_message(ctx, requester_player, "\{text:\"Your teleport request to {player_name} was cancelled because they left the server.\",color:\"yellow\"\}") { ok => {}, err(_e) => {} }
+                    },
+                    err(_e) => {}
+                }
+            },
+            err(_e) => {}
+        }
+    }
+
+    match saved.put(ctx, player) { ok => {}, err(_e) => {} }
 }

@@ -34,6 +34,7 @@ pub struct CalSuite {
     home: Home
     deletehome: Deletehome
     listhome: Listhome
+    homeinfo: Homeinfo
     tp: Tpuser
     tph: Tphere
     tpaccept: Tpaccept
@@ -254,6 +255,44 @@ pub fn listhome(ctx: RegionCtx, src: Source) -> Text ! Text {
     }
 
     return Text.parse(lines)
+}
+
+@command("homeinfo", aliases: "hinfo")
+pub fn homeinfo(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! Text {
+    let player = src.player() else {
+        fail Text.parse("<red>This command can only be run by a player.")
+    }
+
+    let saved = try Saved.of(ctx, player)
+
+    if not saved.home_location.contains(name) {
+        fail Text.parse("<red>Home '{name}' not found.")
+    }
+
+    let place = saved.home_location[name].copy()
+    let world = place.world.copy()
+    let world_lower = world.to_lower_root()
+    var color = String("gray")
+    var dim_name = world.copy()
+
+    if world_lower.contains("overworld") {
+        color = String("green")
+        dim_name = String("Overworld")
+    } else if world_lower.contains("nether") {
+        color = String("red")
+        dim_name = String("Nether")
+    } else if world_lower.contains("end") {
+        color = String("light_purple")
+        dim_name = String("End")
+    } else if world_lower.starts_with("minecraft:") {
+        dim_name = world[10..].copy()
+    }
+
+    let x = place.x
+    let y = place.y
+    let z = place.z
+
+    return Text.parse("<gold>Home '{name}':</gold>\n<gray>Dimension:</gray> <{color}>{dim_name}</{color}>\n<gray>Location:</gray> <white>{x}, {y}, {z}</white>")
 }
 
 @command("tpuser", aliases: "tpu")

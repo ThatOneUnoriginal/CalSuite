@@ -47,7 +47,7 @@
 
 ### 📬 Teleport Requests
 
-- [ ] Add a delay between command call and command execution for `/home` and `/tpuser`.
+- [x] Add a 5-second interruptible countdown before teleport execution for `/home` and accepted `/tpuser`/`/tphere` requests.
 - [x] Add a request flow for `/tpuser` so the target can accept specific requests.
 - [x] Add `/tpdeny <user>` to reject a teleport request.
 - [x] Add `/tpcancel` to cancel an outgoing teleport request.

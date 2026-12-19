@@ -6,7 +6,7 @@
 
 | Command | Alias | What it does | Arguments |
 | --- | --- | --- | --- |
-| `/sethome` | `/sh` | Save your current location as a named home (max 5 homes per player). | `name` *(optional, default: `home`)* |
+| `/sethome` | `/sh` | Save your current location as a named home (max 5 homes per player). Existing homes must be replaced with `override` or deleted first. | `name` *(optional, default: `home`)*, `override` *(optional)* |
 | `/home` | `/hm` | Teleport to a saved home in the same dimension. | `name` *(optional, default: `home`)* |
 | `/deletehome` | `/delhome` | Delete a saved home. | `name` *(optional, default: `home`)* |
 | `/tpuser` | `/tpu` | Send a teleport request to another player (request to teleport to them). Only one outgoing request (`/tpu` or `/tph`) can be pending at a time. Requests expire after 60 seconds if not answered. | `target` *(required)*, `override` *(optional)* |

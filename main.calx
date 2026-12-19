@@ -76,12 +76,16 @@ pub struct PendingTeleport {
 // Commands
 
 @command("sethome", aliases: "sh")
-pub fn sethome(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! Text {
+pub fn sethome(ctx: RegionCtx, src: Source, name: String = "home", mode: String = "") -> Text ! Text {
     let player = src.player() else {
         fail Text.parse("<red>This command can only be run by a player.")
     }
 
     var saved = try Saved.of(ctx, player)
+
+    if saved.home_location.contains(name) and mode.to_lower_root() != "override" {
+        fail Text.parse("<red>Home '{name}' already exists. Use /sethome {name} override to replace it, or /deletehome {name} to delete it first.")
+    }
 
     let max_homes: usize = 5
     if not saved.home_location.contains(name) and saved.home_location.len() >= max_homes {

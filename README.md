@@ -38,7 +38,7 @@
 > Applies to `/sethome`, `/home`, `/tpuser`, and `/tphere` (both requester and target, where relevant).
 
 - [ ] Block teleport-related actions when the player is in combat (attacking users or non-passive mobs, or being attacked by users or non-passive mobs).
-- [ ] Block teleport-related actions when the player has recently died.
+- [x] Block teleport-related actions when the player has recently died (death cooldown: 6 minutes).
 - [ ] Block teleport-related actions when the player is dead.
 - [ ] Block teleport-related actions when the player is swimming.
 - [ ] Block teleport-related actions when the player is in lava.

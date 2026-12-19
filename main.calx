@@ -46,6 +46,7 @@ pub struct CalSuite {
     tp_countdown: TpCountdown
     on_player_join: OnPlayerJoin
     on_player_quit: OnPlayerQuit
+    on_player_death: OnPlayerDeath
 }
 
 pub struct Cooldowns {
@@ -93,6 +94,12 @@ pub fn sethome(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! Tex
         fail Text.parse("<red>You must wait {cooldown_timer / 1000} before running this command again.")
     }
 
+    let death_last: i64 = saved.last_death.get("death") ?? 0
+    let death_timer = get_cooldown(death_last, Cooldowns{}.death, now)
+    if death_timer > 0 {
+        fail Text.parse("<red>You cannot use this command right now because you recently died. Wait {death_timer / 1000}s.")
+    }
+
     let location = try get_player_location(ctx, player)
     let world = try get_user_dimension(ctx, location)
 
@@ -130,6 +137,12 @@ pub fn home(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! Text {
 
     if cooldown_timer > 0 {
         fail Text.parse("<red>You must wait {cooldown_timer / 1000} before running this command again.")
+    }
+
+    let death_last: i64 = saved.last_death.get("death") ?? 0
+    let death_timer = get_cooldown(death_last, Cooldowns{}.death, now)
+    if death_timer > 0 {
+        fail Text.parse("<red>You cannot use this command right now because you recently died. Wait {death_timer / 1000}s.")
     }
 
     if not saved.home_location.contains(name) {
@@ -212,6 +225,12 @@ pub fn tpuser(ctx: RegionCtx, src: Source, target: String, mode: String = "") ->
         fail Text.parse("<red>You cannot send a teleport request because you have an active cooldown. Wait {self_tp_lock_timer / 1000}s.")
     }
 
+    let death_last: i64 = saved.last_death.get("death") ?? 0
+    let death_timer = get_cooldown(death_last, Cooldowns{}.death, now)
+    if death_timer > 0 {
+        fail Text.parse("<red>You cannot send teleport requests right now because you recently died. Wait {death_timer / 1000}s.")
+    }
+
     let player_name = try ctx.player_name(player)
 
     if saved.outgoing_tp_request != "" {
@@ -251,6 +270,12 @@ pub fn tpuser(ctx: RegionCtx, src: Source, target: String, mode: String = "") ->
     let target_tp_lock_timer = get_cooldown(target_tp_lock_last, cooldown, now)
     if target_tp_lock_timer > 0 {
         fail Text.parse("<red>{target_name} cannot be teleported to for {target_tp_lock_timer / 1000}s.")
+    }
+
+    let target_death_last: i64 = target_saved.last_death.get("death") ?? 0
+    let target_death_timer = get_cooldown(target_death_last, Cooldowns{}.death, now)
+    if target_death_timer > 0 {
+        fail Text.parse("<red>{target_name} cannot receive teleport requests right now because they recently died. Wait {target_death_timer / 1000}s.")
     }
 
     let player_location = try get_player_location(ctx, player)
@@ -295,6 +320,12 @@ pub fn tphere(ctx: RegionCtx, src: Source, target: String, mode: String = "") ->
         fail Text.parse("<red>You cannot send a teleport request because you have an active cooldown. Wait {self_tp_lock_timer / 1000}s.")
     }
 
+    let death_last: i64 = saved.last_death.get("death") ?? 0
+    let death_timer = get_cooldown(death_last, Cooldowns{}.death, now)
+    if death_timer > 0 {
+        fail Text.parse("<red>You cannot send teleport requests right now because you recently died. Wait {death_timer / 1000}s.")
+    }
+
     let player_name = try ctx.player_name(player)
 
     if saved.outgoing_tp_request != "" {
@@ -334,6 +365,12 @@ pub fn tphere(ctx: RegionCtx, src: Source, target: String, mode: String = "") ->
     let target_tp_lock_timer = get_cooldown(target_tp_lock_last, cooldown, now)
     if target_tp_lock_timer > 0 {
         fail Text.parse("<red>{target_name} cannot be teleported to for {target_tp_lock_timer / 1000}s.")
+    }
+
+    let target_death_last: i64 = target_saved.last_death.get("death") ?? 0
+    let target_death_timer = get_cooldown(target_death_last, Cooldowns{}.death, now)
+    if target_death_timer > 0 {
+        fail Text.parse("<red>{target_name} cannot receive teleport requests right now because they recently died. Wait {target_death_timer / 1000}s.")
     }
 
     let player_location = try get_player_location(ctx, player)
@@ -399,6 +436,19 @@ pub fn tpaccept(ctx: RegionCtx, src: Source, requester: String) -> Text ! Text {
     let accepter_lock_timer = get_cooldown(accepter_lock_last, cooldown, now)
     if accepter_lock_timer > 0 {
         fail Text.parse("<red>You cannot accept a teleport request because you have an active cooldown ({accepter_lock_timer / 1000}s).")
+    }
+
+    let accepter_death_last: i64 = saved.last_death.get("death") ?? 0
+    let accepter_death_timer = get_cooldown(accepter_death_last, Cooldowns{}.death, now)
+    if accepter_death_timer > 0 {
+        fail Text.parse("<red>You cannot accept teleport requests right now because you recently died. Wait {accepter_death_timer / 1000}s.")
+    }
+
+    let requester_death_last: i64 = requester_saved.last_death.get("death") ?? 0
+    let requester_death_timer = get_cooldown(requester_death_last, Cooldowns{}.death, now)
+    if requester_death_timer > 0 {
+        try send_player_message(ctx, requester_player, "\{text:\"Your teleport request to {player_name} could not be accepted because you recently died ({requester_death_timer / 1000}s cooldown).\",color:\"red\"\}")
+        fail Text.parse("<red>You cannot accept {requester_name}'s teleport request because they recently died ({requester_death_timer / 1000}s cooldown).")
     }
 
     let player_location = try get_player_location(ctx, player)
@@ -1054,6 +1104,86 @@ pub fn on_player_quit(ctx: RegionCtx, e: Event) ! AbiError {
                             match requester_saved.put(ctx, requester_player) { ok => {}, err(_e) => {} }
                         }
                         match send_player_message(ctx, requester_player, "\{text:\"Your teleport request to {player_name} was cancelled because they left the server.\",color:\"yellow\"\}") { ok => {}, err(_e) => {} }
+                    },
+                    err(_e) => {}
+                }
+            },
+            err(_e) => {}
+        }
+    }
+
+    match PendingTeleport.of(ctx, player) {
+        ok(pending_val) => {
+            var pending = pending_val
+            pending.seq = pending.seq + 1
+            match pending.put(ctx, player) { ok => {}, err(_e) => {} }
+        },
+        err(_e) => {}
+    }
+
+    match saved.put(ctx, player) { ok => {}, err(_e) => {} }
+}
+
+@on("player_death")
+pub fn on_player_death(ctx: RegionCtx, e: Event) ! AbiError {
+    let player = e.player("player") else {
+        return
+    }
+
+    let player_name = match ctx.player_name(player) {
+        ok(name) => name,
+        err(_e) => return
+    }
+
+    var saved = match Saved.of(ctx, player) {
+        ok(s) => s,
+        err(_e) => return
+    }
+
+    let now = match ctx.server_now_millis() {
+        ok(n) => n,
+        err(_e) => 0
+    }
+    saved.last_death.insert(String("death"), now)
+
+    if saved.outgoing_tp_request != "" {
+        let target_name = saved.outgoing_tp_request.copy()
+        match ctx.player_by_name(target_name.copy()) {
+            ok(target_player) => {
+                match Saved.of(ctx, target_player) {
+                    ok(target_saved_val) => {
+                        var target_saved = target_saved_val
+                        _ = target_saved.incoming_tp_requests.remove(player_name)
+                        match target_saved.put(ctx, target_player) { ok => {}, err(_e) => {} }
+                        match send_player_message(ctx, target_player, "\{text:\"{player_name}'s teleport request was cancelled because they died.\",color:\"yellow\"\}") { ok => {}, err(_e) => {} }
+                    },
+                    err(_e) => {}
+                }
+            },
+            err(_e) => {}
+        }
+        saved.outgoing_tp_request = ""
+        saved.outgoing_tp_kind = ""
+    }
+
+    var requester_names = List<String>()
+    for (name, _ts) in saved.incoming_tp_requests {
+        requester_names.push(name.copy())
+    }
+
+    for requester_name in requester_names {
+        _ = saved.incoming_tp_requests.remove(requester_name.copy())
+        match ctx.player_by_name(requester_name.copy()) {
+            ok(requester_player) => {
+                match Saved.of(ctx, requester_player) {
+                    ok(requester_saved_val) => {
+                        var requester_saved = requester_saved_val
+                        if requester_saved.outgoing_tp_request == player_name {
+                            requester_saved.outgoing_tp_request = ""
+                            requester_saved.outgoing_tp_kind = ""
+                            match requester_saved.put(ctx, requester_player) { ok => {}, err(_e) => {} }
+                        }
+                        match send_player_message(ctx, requester_player, "\{text:\"Your teleport request to {player_name} was cancelled because they died.\",color:\"yellow\"\}") { ok => {}, err(_e) => {} }
                     },
                     err(_e) => {}
                 }

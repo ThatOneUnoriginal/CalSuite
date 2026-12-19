@@ -39,6 +39,8 @@ pub struct CalSuite {
     tpcancel: Tpcancel
     tplist: Tplist
     tpreq: Tpreq
+    blocktp: Blocktp
+    unblocktp: Unblocktp
     tp_timeout: TpTimeout
     on_player_join: OnPlayerJoin
     on_player_quit: OnPlayerQuit
@@ -60,6 +62,7 @@ pub struct Saved {
     pub incoming_tp_requests: SortedMap<String, i64> = SortedMap<String, i64>(),
     pub outgoing_tp_request: String = ""
     pub outgoing_tp_kind: String = ""
+    pub blocked_tp_users: SortedMap<String, bool> = SortedMap<String, bool>()
 }
 
 // Commands
@@ -223,6 +226,10 @@ pub fn tpuser(ctx: RegionCtx, src: Source, target: String, mode: String = "") ->
     let target_name = try ctx.player_name(target_player)
     var target_saved = try Saved.of(ctx, target_player)
 
+    if saved.blocked_tp_users.contains(target_name) or target_saved.blocked_tp_users.contains(player_name) {
+        fail Text.parse("<red>Teleport requests between you and '{target_name}' are blocked.")
+    }
+
     if not target_saved.teleport_requests {
         fail Text.parse("<red>{target_name} has disabled teleport requests. Teleport requests are denied by default. Ask them to use /tprequest on to enable them.")
     }
@@ -301,6 +308,10 @@ pub fn tphere(ctx: RegionCtx, src: Source, target: String, mode: String = "") ->
 
     let target_name = try ctx.player_name(target_player)
     var target_saved = try Saved.of(ctx, target_player)
+
+    if saved.blocked_tp_users.contains(target_name) or target_saved.blocked_tp_users.contains(player_name) {
+        fail Text.parse("<red>Teleport requests between you and '{target_name}' are blocked.")
+    }
 
     if not target_saved.teleport_requests {
         fail Text.parse("<red>{target_name} has disabled teleport requests. Teleport requests are denied by default. Ask them to use /tprequest on to enable them.")
@@ -585,6 +596,47 @@ pub fn tplist(ctx: RegionCtx, src: Source, filter: String = "all") -> Text ! Tex
     }
 
     return Text.parse(lines)
+}
+
+@command("blocktp", aliases: "btp")
+pub fn blocktp(ctx: RegionCtx, src: Source, target: String) -> Text ! Text {
+    let player = src.player() else {
+        fail Text.parse("<red>This command can only be run by a player.")
+    }
+
+    let target_player = try ctx.player_by_name(target)
+    let target_name = try ctx.player_name(target_player)
+    let player_name = try ctx.player_name(player)
+
+    if target_name == player_name {
+        fail Text.parse("<red>You cannot block yourself.")
+    }
+
+    var saved = try Saved.of(ctx, player)
+    saved.blocked_tp_users.insert(target_name.copy(), true)
+    try saved.put(ctx, player)
+
+    return Text.parse("<green>Blocked teleport requests between you and '{target_name}'.")
+}
+
+@command("unblocktp", aliases: "ubtp")
+pub fn unblocktp(ctx: RegionCtx, src: Source, target: String) -> Text ! Text {
+    let player = src.player() else {
+        fail Text.parse("<red>This command can only be run by a player.")
+    }
+
+    let target_player = try ctx.player_by_name(target)
+    let target_name = try ctx.player_name(target_player)
+
+    var saved = try Saved.of(ctx, player)
+    if not saved.blocked_tp_users.contains(target_name) {
+        fail Text.parse("<red>'{target_name}' is not blocked.")
+    }
+
+    _ = saved.blocked_tp_users.remove(target_name)
+    try saved.put(ctx, player)
+
+    return Text.parse("<green>Unblocked teleport requests between you and '{target_name}'.")
 }
 
 @command("tprequest", aliases: "tpr")

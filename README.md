@@ -9,10 +9,14 @@
 | `/sethome` | `/sh` | Save your current location as a named home. | `name` *(optional, default: `home`)* |
 | `/home` | `/hm` | Teleport to a saved home in the same dimension. | `name` *(optional, default: `home`)* |
 | `/deletehome` | `/delhome` | Delete a saved home. | `name` *(optional, default: `home`)* |
-| `/tpuser` | `/tpu` | Send a teleport request to another player (only if they allow requests, same dimension only). Only one outgoing request can be pending at a time. | `target` *(required)*, `override` *(optional)* |
-| `/tpaccept` | `/tpa` | Accept a pending teleport request from another player. | `requester` *(required)* |
+| `/tpuser` | `/tpu` | Send a teleport request to another player (request to teleport to them). Only one outgoing request (`/tpu` or `/tph`) can be pending at a time. Requests expire after 60 seconds if not answered. | `target` *(required)*, `override` *(optional)* |
+| `/tphere` | `/tph` | Send a teleport request asking another player to teleport to you. Uses the same request/cooldown rules as `/tpuser`. | `target` *(required)*, `override` *(optional)* |
+| `/tpaccept` | `/tpa` | Accept a pending teleport request from another player (teleports the correct player based on request type). | `requester` *(required)* |
 | `/tpdeny` | `/tpd` | Deny a pending teleport request from another player. | `requester` *(required)* |
-| `/tpcancel` | `/tpc` | Cancel your pending teleport request to another player. | `target` *(required)* |
+| `/tpcancel` | `/tpc` | Cancel your pending outgoing teleport request. | *(none)* |
+| `/tplist` | `/tpl` | List pending teleport requests (incoming and/or outgoing). | `filter` *(optional: `in` \| `out` \| `all`, default: `all`)* |
+| `/blocktp` | `/btp` | Block teleport requests between you and another player (mutual). | `target` *(required)* |
+| `/unblocktp` | `/ubtp` | Unblock teleport requests between you and another player. | `target` *(required)* |
 | `/tprequest` | `/tpr` | Enable or disable teleport requests from other players. | `setting` *(required: `on` \| `off`)* |
 
 ## 🧭 Planned Commands
@@ -31,7 +35,7 @@
 
 ### 🛡️ Teleport Safety
 
-> Applies to `/sethome`, `/home`, and `/tpuser` (both requester and target, where relevant).
+> Applies to `/sethome`, `/home`, `/tpuser`, and `/tphere` (both requester and target, where relevant).
 
 - [ ] Block teleport-related actions when the player is in combat (attacking users or non-passive mobs, or being attacked by users or non-passive mobs).
 - [ ] Block teleport-related actions when the player has recently died.
@@ -46,12 +50,14 @@
 - [ ] Add a delay between command call and command execution for `/home` and `/tpuser`.
 - [x] Add a request flow for `/tpuser` so the target can accept specific requests.
 - [x] Add `/tpdeny <user>` to reject a teleport request.
-- [x] Add `/tpcancel <user>` to cancel an outgoing teleport request.
-- [ ] Automatically cancel a teleport request if the target does not explicitly accept or deny it within a timeout.
-- [x] Apply a cooldown for the target of `/tpuser`.
-- [ ] Add a block command to prevent specific users from requesting teleports (possible name: `/tpblock <user>`).
-- [ ] Add an unblock command to allow users back (possible name: `/tpublock <user>`).
-- [ ] Add a reverse teleport request feature where target can request teleport to requester (possible name: `/tphere <user>`).
+- [x] Add `/tpcancel` to cancel an outgoing teleport request.
+- [x] Automatically cancel a teleport request if the target does not explicitly accept or deny it within a timeout (60 seconds).
+- [x] Apply a teleport cooldown after accepted, denied, or expired requests (prevents immediate re-requesting/accepting after resolution).
+- [x] Add `/tplist` to view pending incoming/outgoing teleport requests.
+- [x] Invalidate pending teleport requests on player join/quit (quit notifies the other party; join silently cleans up stale requests).
+- [x] Add a block command to prevent teleport requests between two users (`/blocktp <user>`).
+- [x] Add an unblock command to allow teleport requests again (`/unblocktp <user>`).
+- [x] Add a reverse teleport request feature where a user requests another player to teleport to them (`/tphere <user>`).
 
 ### 🏠 Homes
 

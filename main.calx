@@ -33,7 +33,7 @@ pub struct CalSuite {
     sethome: Sethome
     home: Home
     deletehome: Deletehome
-    listhome: Listhome
+    listhomes: Listhomes
     homeinfo: Homeinfo
     tp: Tpuser
     tph: Tphere
@@ -41,7 +41,7 @@ pub struct CalSuite {
     tpdeny: Tpdeny
     tpcancel: Tpcancel
     tplist: Tplist
-    tpreq: Tpreq
+    tprequests: Tprequests
     blocktp: Blocktp
     unblocktp: Unblocktp
     tp_timeout: TpTimeout
@@ -131,7 +131,7 @@ pub fn sethome(ctx: RegionCtx, src: Source, name: String = "home", mode: String 
     return Text.parse("<green>Home '{name}' set successfully.")
 }
 
-@command("home", aliases: "hm")
+@command("home", aliases: "h")
 pub fn home(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! Text {
     let player = src.player() else {
         fail Text.parse("<red>This command can only be run by a player.")
@@ -218,8 +218,8 @@ pub fn deletehome(ctx: RegionCtx, src: Source, name: String) -> Text ! Text {
     return Text.parse("<green>Home '{name}' deleted successfully.")
 }
 
-@command("listhome", aliases: "lhome")
-pub fn listhome(ctx: RegionCtx, src: Source) -> Text ! Text {
+@command("listhomes", aliases: "homes")
+pub fn listhomes(ctx: RegionCtx, src: Source) -> Text ! Text {
     let player = src.player() else {
         fail Text.parse("<red>This command can only be run by a player.")
     }
@@ -351,7 +351,7 @@ pub fn tpuser(ctx: RegionCtx, src: Source, target: String, mode: String = "") ->
     }
 
     if not target_saved.teleport_requests {
-        fail Text.parse("<red>{target_name} has disabled teleport requests. Teleport requests are denied by default. Ask them to use /tprequest on to enable them.")
+        fail Text.parse("<red>{target_name} has disabled teleport requests. Teleport requests are denied by default. Ask them to use /tprequests on to enable them.")
     }
 
     let target_tp_lock_last: i64 = target_saved.last_run.get(tp_lock_key) ?? 0
@@ -446,7 +446,7 @@ pub fn tphere(ctx: RegionCtx, src: Source, target: String, mode: String = "") ->
     }
 
     if not target_saved.teleport_requests {
-        fail Text.parse("<red>{target_name} has disabled teleport requests. Teleport requests are denied by default. Ask them to use /tprequest on to enable them.")
+        fail Text.parse("<red>{target_name} has disabled teleport requests. Teleport requests are denied by default. Ask them to use /tprequests on to enable them.")
     }
 
     let target_tp_lock_last: i64 = target_saved.last_run.get(tp_lock_key) ?? 0
@@ -485,7 +485,7 @@ pub fn tphere(ctx: RegionCtx, src: Source, target: String, mode: String = "") ->
     return Text.parse("<green>Teleport-here request sent to '{target_name}'. Waiting for acceptance (expires in 60 seconds).")
 }
 
-@command("tpaccept", aliases: "tpa")
+@command("tpaccept", aliases: "tpyes")
 pub fn tpaccept(ctx: RegionCtx, src: Source, requester: String) -> Text ! Text {
     let player = src.player() else {
         fail Text.parse("<red>This command can only be run by a player.")
@@ -653,7 +653,7 @@ pub fn tpaccept(ctx: RegionCtx, src: Source, requester: String) -> Text ! Text {
     return Text.parse("<green>Accepted teleport request from '{requester_name}'. Teleporting in 5 seconds...")
 }
 
-@command("tpdeny", aliases: "tpd")
+@command("tpdeny", aliases: "tpno")
 pub fn tpdeny(ctx: RegionCtx, src: Source, requester: String) -> Text ! Text {
     let player = src.player() else {
         fail Text.parse("<red>This command can only be run by a player.")
@@ -687,7 +687,7 @@ pub fn tpdeny(ctx: RegionCtx, src: Source, requester: String) -> Text ! Text {
     return Text.parse("<green>Denied teleport request from '{requester_name}'.")
 }
 
-@command("tpcancel", aliases: "tpc")
+@command("tpcancel", aliases: "tpcan")
 pub fn tpcancel(ctx: RegionCtx, src: Source) -> Text ! Text {
     let player = src.player() else {
         fail Text.parse("<red>This command can only be run by a player.")
@@ -807,8 +807,8 @@ pub fn unblocktp(ctx: RegionCtx, src: Source, target: String) -> Text ! Text {
     return Text.parse("<green>Unblocked teleport requests between you and '{target_name}'.")
 }
 
-@command("tprequest", aliases: "tpr")
-pub fn tpreq(ctx: RegionCtx, src: Source, setting: String) -> Text ! Text {
+@command("tprequests", aliases: "tpreq")
+pub fn tprequests(ctx: RegionCtx, src: Source, setting: String) -> Text ! Text {
     let player = src.player() else {
         fail Text.parse("<red>This command can only be run by a player.")
     }

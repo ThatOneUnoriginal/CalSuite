@@ -7,19 +7,19 @@
 | Command | Alias | What it does | Arguments |
 | --- | --- | --- | --- |
 | `/sethome` | `/sh` | Save your current location as a named home (max 5 homes per player). Existing homes must be replaced with `override` or deleted first. | `name` *(optional, default: `home`)*, `override` *(optional)* |
-| `/home` | `/hm` | Teleport to a saved home in the same dimension. | `name` *(optional, default: `home`)* |
+| `/home` | `/h` | Teleport to a saved home in the same dimension. | `name` *(optional, default: `home`)* |
 | `/deletehome` | `/delhome` | Delete a saved home. | `name` *(required)* |
-| `/listhome` | `/lhome` | List all saved homes (colored by dimension). | *(none)* |
+| `/listhomes` | `/homes` | List all saved homes (colored by dimension). | *(none)* |
 | `/homeinfo` | `/hinfo` | Show a saved home's dimension and coordinates. | `name` *(optional, default: `home`)* |
 | `/tpuser` | `/tpu` | Send a teleport request to another player (request to teleport to them). Only one outgoing request (`/tpu` or `/tph`) can be pending at a time. Requests expire after 60 seconds if not answered. | `target` *(required)*, `override` *(optional)* |
 | `/tphere` | `/tph` | Send a teleport request asking another player to teleport to you. Uses the same request/cooldown rules as `/tpuser`. | `target` *(required)*, `override` *(optional)* |
-| `/tpaccept` | `/tpa` | Accept a pending teleport request from another player (teleports the correct player based on request type). | `requester` *(required)* |
-| `/tpdeny` | `/tpd` | Deny a pending teleport request from another player. | `requester` *(required)* |
-| `/tpcancel` | `/tpc` | Cancel your pending outgoing teleport request. | *(none)* |
+| `/tpaccept` | `/tpyes` | Accept a pending teleport request from another player (teleports the correct player based on request type). | `requester` *(required)* |
+| `/tpdeny` | `/tpno` | Deny a pending teleport request from another player. | `requester` *(required)* |
+| `/tpcancel` | `/tpcan` | Cancel your pending outgoing teleport request. | *(none)* |
 | `/tplist` | `/tpl` | List pending teleport requests (incoming and/or outgoing). | `filter` *(optional: `in` \| `out` \| `all`, default: `all`)* |
 | `/blocktp` | `/btp` | Block teleport requests between you and another player (mutual). | `target` *(required)* |
 | `/unblocktp` | `/ubtp` | Unblock teleport requests between you and another player. | `target` *(required)* |
-| `/tprequest` | `/tpr` | Enable or disable teleport requests from other players. | `setting` *(required: `on` \| `off`)* |
+| `/tprequests` | `/tpreq` | Enable or disable teleport requests from other players. | `setting` *(required: `on` \| `off`)* |
 
 ## 🧭 Planned Commands
 
@@ -61,7 +61,7 @@
 
 ### 🏠 Homes
 
-- [x] Add `/listhome` (alias `/lhome`) to list all saved homes, colored by dimension.
+- [x] Add `/listhomes` (alias `/homes`) to list all saved homes, colored by dimension.
 - [x] Add `/homeinfo` (alias `/hinfo`) to show a saved home's dimension and coordinates.
 - [ ] Add `/renamehome <old_name> <new_name>` Rename an existing home.
 - [x] Add per-player limit for homes (max 5). A per-user `/sethome` limit may be created (limit unset). Limits may also be per dimension, meaning the Overworld, Nether, and End could each have their own limit.

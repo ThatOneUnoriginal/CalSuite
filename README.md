@@ -73,9 +73,9 @@
 - [x] Add `/listhomeshare` (alias `/lhshare`) to show sharing relationships and pending home requests/invites.
 - [ ] Add `/renamehome <old_name> <new_name>` Rename an existing home.
 - [x] Add per-player limit for homes (max 5). A per-user `/sethome` limit may be created (limit unset). Limits may also be per dimension, meaning the Overworld, Nether, and End could each have their own limit.
-- [ ] Add `/sharehome <name> <user>` Share a home with another user, allowing them to teleport to it as though it were their own. If home limits are introduced, shared homes should have separate limits. Each user should have a limit on how many homes they can share and how many shared homes they can access.
-- [ ] Add `/usharehome <name> <user>` Remove a user's access to a previously shared home.
-- [ ] Add `/invitehome <name> <user>` Send a user an invitation to visit a home. The invited user can teleport to the home, but it is not added to their shared homes. They cannot teleport to it again unless they receive another invitation.
+- [x] Add `/sharehome <name> <user>` Share a home with another user, allowing them to teleport to it as though it were their own. If home limits are introduced, shared homes should have separate limits. Each user should have a limit on how many homes they can share and how many shared homes they can access.
+- [x] Add `/usharehome <name> <user>` Remove a user's access to a previously shared home.
+- [x] Add `/invitehome <name> <user>` Send a user an invitation to visit a home. The invited user can teleport to the home, but it is not added to their shared homes. They cannot teleport to it again unless they receive another invitation.
 
 ### 🌌 Cross-Dimension Travel (Considered)
 

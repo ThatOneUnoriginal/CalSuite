@@ -8,7 +8,7 @@
 | --- | --- | --- | --- |
 | `/sethome` | `/sh` | Save your current location as a named home (max 5 homes per player). Existing homes must be replaced with `override` or deleted first. | `name` *(optional, default: `home`)*, `override` *(optional)* |
 | `/home` | `/hm` | Teleport to a saved home in the same dimension. | `name` *(optional, default: `home`)* |
-| `/deletehome` | `/delhome` | Delete a saved home. | `name` *(optional, default: `home`)* |
+| `/deletehome` | `/delhome` | Delete a saved home. | `name` *(required)* |
 | `/listhome` | `/lhome` | List all saved homes (colored by dimension). | *(none)* |
 | `/homeinfo` | `/hinfo` | Show a saved home's dimension and coordinates. | `name` *(optional, default: `home`)* |
 | `/tpuser` | `/tpu` | Send a teleport request to another player (request to teleport to them). Only one outgoing request (`/tpu` or `/tph`) can be pending at a time. Requests expire after 60 seconds if not answered. | `target` *(required)*, `override` *(optional)* |
@@ -29,11 +29,6 @@
 | `/sharehome` | Share a home with another user, allowing them to teleport to it as though it were their own. If home limits are introduced, shared homes should have separate limits. Each user should have a limit on how many homes they can share and how many shared homes they can access. | `name` *(required)*, `<user>` *(required)* |
 | `/usharehome` | Remove a user's access to a previously shared home. | `name` *(required)*, `<user>` *(required)* |
 | `/ihome` | Send a user an invitation to visit a home. The invited user can teleport to the home, but it is not added to their shared homes. They cannot teleport to it again unless they receive another invitation. | `name` *(required)*, `<user>` *(required)* |
-| `/pvp` | Enable or disable player-vs-player combat (off by default; PVE unaffected). | `setting` *(required: `on` \| `off`)* |
-| `/renamehome` | Rename an existing home. | `old_name` *(required)*, `new_name` *(required)* |
-| `/sharehome` | Share a home with another user, allowing them to teleport to it as though it were their own. If home limits are introduced, shared homes should have separate limits. Each user should have a limit on how many homes they can share and how many shared homes they can access. | `name` *(required)*, `<user>` *(required)* |
-| `/unsharehome` | Remove a user's access to a previously shared home. | `name` *(required)*, `<user>` *(required)* |
-| `/invitehome` | Send a user an invitation to visit a home. The invited user can teleport to the home, but it is not added to their shared homes. They cannot teleport to it again unless they receive another invitation. | `name` *(required)*, `<user>` *(required)* |
 | `/pvp` | Enable or disable player-vs-player combat (off by default; PVE unaffected). | `setting` *(required: `on` \| `off`)* |
 
 ## 🛠️ To Implement

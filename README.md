@@ -24,9 +24,11 @@
 | `/tpdeny` | `/tpno` | Deny a pending teleport request from another player. | `requester` *(required)* |
 | `/tpcancel` | `/tpcan` | Cancel your pending outgoing teleport request. | *(none)* |
 | `/tplist` | `/tpl` | List pending teleport requests (incoming and/or outgoing). | `filter` *(optional: `in` \| `out` \| `all`, default: `all`)* |
-| `/blocktp` | `/btp` | Block teleport requests between you and another player (mutual). | `target` *(required)* |
-| `/unblocktp` | `/ubtp` | Unblock teleport requests between you and another player. | `target` *(required)* |
-| `/settings` | *(none)* | Configure player settings. | `setting` *(required: `allowOfflineShareTeleports` \| `allowTeleportRequests`)*, `value` *(required: `true` \| `false`)* |
+| `/block` | *(none)* | Add/list per-user block restrictions (`teleportRequests`, `shareRequests`, `all`, `list`). | `user` *(required)*, `action` *(required)*, `state` *(optional, default: `on`)* |
+| `/unblock` | *(none)* | Remove per-user block restrictions. | `user` *(required)*, `action` *(required)* |
+| `/settings` | *(none)* | Configure player settings and request modes. | `allowOfflineShareTeleports <true|false>`, `blacklist <teleportRequests|shareRequests>`, `whitelist <teleportRequests|shareRequests>` |
+| `/allow` | *(none)* | Approve a user for whitelist-mode incoming requests (one-way). | `user` *(required)*, `action` *(required: `teleportRequests` \| `shareRequests` \| `all`)* |
+| `/deny` | *(none)* | Remove whitelist approval for a user (one-way; cancels pending affected requests). | `user` *(required)*, `action` *(required: `teleportRequests` \| `shareRequests` \| `all`)* |
 
 ## 🧭 Planned Commands
 
@@ -58,8 +60,7 @@
 - [x] Apply a teleport cooldown after accepted, denied, or expired requests (prevents immediate re-requesting/accepting after resolution).
 - [x] Add `/tplist` to view pending incoming/outgoing teleport requests.
 - [x] Invalidate pending teleport requests on player join/quit (quit notifies the other party; join silently cleans up stale requests).
-- [x] Add a block command to prevent teleport requests between two users (`/blocktp <user>`).
-- [x] Add an unblock command to allow teleport requests again (`/unblocktp <user>`).
+- [x] Add `/block <user> <action> [state]` to manage per-user restrictions (`teleportRequests`, `shareRequests`, `list`, `all`; `all` applies individual restrictions).
 - [x] Add a reverse teleport request feature where a user requests another player to teleport to them (`/tphere <user>`).
 
 ### 🏠 Homes

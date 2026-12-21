@@ -11,6 +11,7 @@
 | `/deletehome` | `/delhome` | Delete a saved home. | `name` *(required)* |
 | `/listhomes` | `/homes` | List all saved homes (colored by dimension). | *(none)* |
 | `/homeinfo` | `/hinfo` | Show a saved home's dimension and coordinates. | `name` *(optional, default: `home`)* |
+| `/renamehome` | `/renhome` | Rename an existing home. | `home` *(required)*, `new_name` *(required)* |
 | `/sharehome` | `/hshare` | Send a request to share a home with another player (includes home location/dimension; pending requests expire after 60s). | `home` *(required)*, `user` *(required)*, `override` *(optional)* |
 | `/unsharehome` | `/hunshare` | Remove a home share or cancel a pending home share/invite request. | `home` *(required)*, `user` *(required)* |
 | `/invitehome` | `/hinvite` | Send a temporary invite to teleport another player to your home once on acceptance (5s countdown; pending requests expire after 60s). | `home` *(required)*, `user` *(required)*, `override` *(optional)* |
@@ -31,7 +32,6 @@
 
 | Command | What it does | Arguments |
 | --- | --- | --- |
-| `/renamehome` | Rename an existing home. | `old_name` *(required)*, `new_name` *(required)* |
 | `/pvp` | Enable or disable player-vs-player combat (off by default; PVE unaffected). | `setting` *(required: `on` \| `off`)* |
 
 ## 🛠️ To Implement
@@ -71,7 +71,7 @@
 - [x] Add `/invitehome` (alias `/hinvite`) to send a one-time home teleport invitation (accepted via `/homeyes`).
 - [x] Add `/homeyes` / `/homeno` to accept/deny home share and invite requests.
 - [x] Add `/listhomeshare` (alias `/lhshare`) to show sharing relationships and pending home requests/invites.
-- [ ] Add `/renamehome <old_name> <new_name>` Rename an existing home.
+- [x] Add `/renamehome` (alias `/renhome`) to rename an existing home.
 - [x] Add per-player limit for homes (max 5). A per-user `/sethome` limit may be created (limit unset). Limits may also be per dimension, meaning the Overworld, Nether, and End could each have their own limit.
 - [x] Add `/sharehome <name> <user>` Share a home with another user, allowing them to teleport to it as though it were their own. If home limits are introduced, shared homes should have separate limits. Each user should have a limit on how many homes they can share and how many shared homes they can access.
 - [x] Add `/usharehome <name> <user>` Remove a user's access to a previously shared home.

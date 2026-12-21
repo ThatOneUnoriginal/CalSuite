@@ -35,6 +35,7 @@ pub struct CalSuite {
     deletehome: Deletehome
     listhomes: Listhomes
     homeinfo: Homeinfo
+    renamehome: Renamehome
     sharehome: Sharehome
     unsharehome: Unsharehome
     invitehome: Invitehome
@@ -353,6 +354,116 @@ pub fn deletehome(ctx: RegionCtx, src: Source, name: String) -> Text ! Text {
     try saved.put(ctx, player)
 
     return Text.parse("<green>Home '{name}' deleted successfully.")
+}
+
+@command("renamehome", aliases: "renhome")
+pub fn renamehome(ctx: RegionCtx, src: Source, home_name: String, new_name: String) -> Text ! Text {
+    let player = src.player() else {
+        fail Text.parse("<red>This command can only be run by a player.")
+    }
+
+    if home_name == new_name {
+        fail Text.parse("<red>The new home name must be different.")
+    }
+
+    var saved = try Saved.of(ctx, player)
+    let player_name = try ctx.player_name(player)
+
+    if not saved.home_location.contains(home_name) {
+        fail Text.parse("<red>Home '{home_name}' not found.")
+    }
+    if saved.home_location.contains(new_name) {
+        fail Text.parse("<red>Home '{new_name}' already exists.")
+    }
+
+    let place = saved.home_location[home_name].copy()
+    _ = saved.home_location.remove(home_name)
+    saved.home_location.insert(new_name.copy(), place)
+
+    if saved.outgoing_home_request_to != "" and saved.outgoing_home_request_home == home_name {
+        let target_name = saved.outgoing_home_request_to.copy()
+        saved.outgoing_home_request_home = new_name.copy()
+        match ctx.player_by_name(target_name.copy()) {
+            ok(target_player) => {
+                match Saved.of(ctx, target_player) {
+                    ok(target_saved_val) => {
+                        var target_saved = target_saved_val
+                        if target_saved.incoming_home_requests.contains(player_name) {
+                            let req = target_saved.incoming_home_requests[player_name].copy()
+                            if req.home == home_name {
+                                target_saved.incoming_home_requests.insert(player_name.copy(), HomeRequest {
+                                    home: new_name.copy(),
+                                    kind: req.kind.copy(),
+                                    created_at: req.created_at
+                                })
+                                match target_saved.put(ctx, target_player) { ok => {}, err(_e) => {} }
+                            }
+                        }
+                    },
+                    err(_e) => {}
+                }
+            },
+            err(_e) => {}
+        }
+    }
+
+    var share_keys = List<String>()
+    for (k, v) in saved.shared_out {
+        if v.home == home_name {
+            share_keys.push(k.copy())
+        }
+    }
+
+    for k in share_keys {
+        let share_ref = saved.shared_out[k].copy()
+        _ = saved.shared_out.remove(k.copy())
+        let recipient_name = share_ref.owner.copy()
+        let new_out_key = home_share_out_key(new_name.copy(), recipient_name.copy())
+        saved.shared_out.insert(new_out_key, SharedHomeRef {
+            owner: recipient_name.copy(),
+            home: new_name.copy(),
+            world: share_ref.world.copy(),
+            x: share_ref.x,
+            y: share_ref.y,
+            z: share_ref.z,
+            yaw: share_ref.yaw,
+            pitch: share_ref.pitch,
+            allow_offline: share_ref.allow_offline
+        })
+
+        let old_in_key = home_share_key(player_name.copy(), home_name.copy())
+        let new_in_key = home_share_key(player_name.copy(), new_name.copy())
+        match ctx.player_by_name(recipient_name.copy()) {
+            ok(recipient_player) => {
+                match Saved.of(ctx, recipient_player) {
+                    ok(recipient_saved_val) => {
+                        var recipient_saved = recipient_saved_val
+                        if recipient_saved.shared_with_me.contains(old_in_key) {
+                            let old_ref = recipient_saved.shared_with_me[old_in_key].copy()
+                            _ = recipient_saved.shared_with_me.remove(old_in_key)
+                            recipient_saved.shared_with_me.insert(new_in_key, SharedHomeRef {
+                                owner: player_name.copy(),
+                                home: new_name.copy(),
+                                world: old_ref.world.copy(),
+                                x: old_ref.x,
+                                y: old_ref.y,
+                                z: old_ref.z,
+                                yaw: old_ref.yaw,
+                                pitch: old_ref.pitch,
+                                allow_offline: old_ref.allow_offline
+                            })
+                            match recipient_saved.put(ctx, recipient_player) { ok => {}, err(_e) => {} }
+                        }
+                    },
+                    err(_e) => {}
+                }
+            },
+            err(_e) => {}
+        }
+    }
+
+    try saved.put(ctx, player)
+    return Text.parse("<green>Home '{home_name}' renamed to '{new_name}'.")
 }
 
 @command("listhomes", aliases: "homes")

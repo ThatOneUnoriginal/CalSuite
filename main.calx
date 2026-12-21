@@ -1847,14 +1847,14 @@ fn cancel_home_requests_between(ctx: RegionCtx, a_name: String, b_name: String, 
     // legacy cleanup
     match ctx.player_by_name(a_canon.copy()) {
         ok(a_player) => { match Saved.of(ctx, a_player) { ok(sv) => { var s2 = sv
-            if s2.outgoing_home_request_to == b_canon { s2.outgoing_home_request_to=""; s2.outgoing_home_request_home=""; s2.outgoing_home_request_kind=""; s2.outgoing_home_request_at=0 }
+            if s2.outgoing_home_request_to == b_canon { s2.outgoing_home_request_to = ""; s2.outgoing_home_request_home = ""; s2.outgoing_home_request_kind = ""; s2.outgoing_home_request_at = 0 }
             _ = s2.incoming_home_requests.remove(b_canon.copy())
             match s2.put(ctx, a_player) { ok => {}, err(_e) => {} }
         }, err(_e) => {} } }, err(_e) => {}
     }
     match ctx.player_by_name(b_canon.copy()) {
         ok(b_player) => { match Saved.of(ctx, b_player) { ok(sv) => { var s2 = sv
-            if s2.outgoing_home_request_to == a_canon { s2.outgoing_home_request_to=""; s2.outgoing_home_request_home=""; s2.outgoing_home_request_kind=""; s2.outgoing_home_request_at=0 }
+            if s2.outgoing_home_request_to == a_canon { s2.outgoing_home_request_to = ""; s2.outgoing_home_request_home = ""; s2.outgoing_home_request_kind = ""; s2.outgoing_home_request_at = 0 }
             _ = s2.incoming_home_requests.remove(a_canon.copy())
             match s2.put(ctx, b_player) { ok => {}, err(_e) => {} }
         }, err(_e) => {} } }, err(_e) => {}
@@ -2234,7 +2234,7 @@ pub fn settings(ctx: RegionCtx, src: Source, setting: SettingsKey, value: Settin
                     let req_name = display_name_for_uuid(g, requester_uuid.copy(), req.to_name.copy())
                     match ctx.player_by_name(req_name.copy()) {
                         ok(other_player) => {
-                            match Saved.of(ctx, other_player) { ok(sv) => { var os = sv; if os.outgoing_home_request_to == player_name { os.outgoing_home_request_to=""; os.outgoing_home_request_home=""; os.outgoing_home_request_kind=""; os.outgoing_home_request_at=0 }; match os.put(ctx, other_player) { ok => {}, err(_e) => {} } }, err(_e) => {} }
+                            match Saved.of(ctx, other_player) { ok(sv) => { var os = sv; if os.outgoing_home_request_to == player_name { os.outgoing_home_request_to = ""; os.outgoing_home_request_home = ""; os.outgoing_home_request_kind = ""; os.outgoing_home_request_at = 0 }; match os.put(ctx, other_player) { ok => {}, err(_e) => {} } }, err(_e) => {} }
                             match send_player_message(ctx, other_player, "\{text:\"Your home {req.kind} request to {player_name} for '{req.home}' was cancelled because they switched to whitelist mode.\",color:\"yellow\"\}") { ok => {}, err(_e) => {} }
                         },
                         err(_e) => {}
@@ -2559,7 +2559,7 @@ pub fn home_timeout(ctx: RegionCtx, captures: List<u8>) ! AbiError {
         ok(requester_player) => {
             match Saved.of(ctx, requester_player) { ok(sv) => { var s2 = sv
                 if s2.outgoing_home_request_to == target_name and s2.outgoing_home_request_at == created_at {
-                    s2.outgoing_home_request_to=""; s2.outgoing_home_request_home=""; s2.outgoing_home_request_kind=""; s2.outgoing_home_request_at=0
+                    s2.outgoing_home_request_to = ""; s2.outgoing_home_request_home = ""; s2.outgoing_home_request_kind = ""; s2.outgoing_home_request_at = 0
                     match s2.put(ctx, requester_player) { ok => {}, err(_e) => {} }
                 }
             }, err(_e) => {} }

@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('{0}-{1}', github.ref, github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: Check
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout CalSuite
+        uses: actions/checkout@v4
+        with:
+          path: calcite-plugins/custom-commands
+
+      - name: Checkout Calcite SDK
+        uses: actions/checkout@v4
+        with:
+          repository: ellipog/calcite
+          path: calcite
+
+      - name: Install Calx
+        run: curl -fsSL https://calxlang.com/install.sh | sh
+
+      - name: Add Calx to PATH
+        run: echo "$HOME/.calx/bin" >> "$GITHUB_PATH"
+
+      - name: Show Calx version
+        run: calx version
+
+      - name: Format check
+        working-directory: calcite-plugins/custom-commands
+        run: calx fmt --check main.calx
+
+      - name: Validate plugin
+        working-directory: calcite-plugins/custom-commands
+        run: calx check main.calx
+
+  build:
+    name: Build
+    needs: check
+    uses: ./.github/workflows/build.yml
+    permissions:
+      contents: read

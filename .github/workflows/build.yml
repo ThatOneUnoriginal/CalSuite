@@ -1,0 +1,73 @@
+name: Build
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Git ref to build
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build plugin package
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout CalSuite
+        uses: actions/checkout@v4
+        with:
+          path: calcite-plugins/custom-commands
+          ref: ${{ inputs.ref || github.sha }}
+
+      - name: Checkout Calcite SDK
+        uses: actions/checkout@v4
+        with:
+          repository: ellipog/calcite
+          path: calcite
+
+      - name: Install Calx
+        run: curl -fsSL https://calxlang.com/install.sh | sh
+
+      - name: Add Calx to PATH
+        run: echo "$HOME/.calx/bin" >> "$GITHUB_PATH"
+
+      - name: Show Calx version
+        run: calx version
+
+      - name: Compile plugin
+        working-directory: calcite-plugins/custom-commands
+        run: |
+          mkdir -p dist/native
+          calx build --plugin main.calx -o dist/native/linux-x64.so
+
+      - name: Package .calcite bundle
+        working-directory: calcite-plugins/custom-commands
+        run: |
+          mkdir -p dist/package/native
+          cp plugin.toml dist/package/plugin.toml
+          cp dist/native/linux-x64.so dist/package/native/linux-x64.so
+          python3 - <<'PY'
+          import pathlib, zipfile
+          root = pathlib.Path('dist/package')
+          out = pathlib.Path('dist/calsuite.calcite')
+          with zipfile.ZipFile(out, 'w', compression=zipfile.ZIP_DEFLATED) as z:
+              # .calcite bundle layout: plugin.toml + native/<target>.<ext>
+              for path in sorted(root.rglob('*')):
+                  if path.is_file():
+                      z.write(path, path.relative_to(root).as_posix())
+          print(f'Created {out} ({out.stat().st_size} bytes)')
+          PY
+          unzip -Z1 dist/calsuite.calcite
+          test -f dist/calsuite.calcite
+
+      - name: Upload .calcite artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: calsuite.calcite
+          path: calcite-plugins/custom-commands/dist/calsuite.calcite
+          if-no-files-found: error

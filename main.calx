@@ -1,4 +1,3 @@
-
 import calcite.{AbiError, Location, Player, RegionCtx, Uuid, World}
 import calcite.attrs.{Owner, command, on, plugin, save, session, task}
 import calcite.kit.{Argument, Event, Place, Source, TaskOn, Text}
@@ -154,7 +153,7 @@ pub fn sethome(ctx: RegionCtx, src: Source, name: String = "home", mode: String 
     let last_run: i64 = saved.last_run.get(cooldown_key) ?? 0
     let now: i64 = try ctx.server_now_millis()
 
-    let cooldown: i64 = Cooldowns{}.sethome
+    let cooldown: i64 = Cooldowns {}.sethome
     let cooldown_timer = get_cooldown(last_run, cooldown, now)
 
     if cooldown_timer > 0 {
@@ -162,7 +161,7 @@ pub fn sethome(ctx: RegionCtx, src: Source, name: String = "home", mode: String 
     }
 
     let death_last: i64 = saved.last_death.get("death") ?? 0
-    let death_timer = get_cooldown(death_last, Cooldowns{}.death, now)
+    let death_timer = get_cooldown(death_last, Cooldowns {}.death, now)
     if death_timer > 0 {
         fail Text.parse("<red>You cannot use this command right now because you recently died. Wait {death_timer / 1000}s.")
     }
@@ -199,7 +198,7 @@ pub fn home(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! Text {
     let last_run: i64 = saved.last_run.get(cooldown_key) ?? 0
     let now: i64 = try ctx.server_now_millis()
 
-    let cooldown: i64 = Cooldowns{}.home
+    let cooldown: i64 = Cooldowns {}.home
     let cooldown_timer = get_cooldown(last_run, cooldown, now)
 
     if cooldown_timer > 0 {
@@ -207,7 +206,7 @@ pub fn home(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! Text {
     }
 
     let death_last: i64 = saved.last_death.get("death") ?? 0
-    let death_timer = get_cooldown(death_last, Cooldowns{}.death, now)
+    let death_timer = get_cooldown(death_last, Cooldowns {}.death, now)
     if death_timer > 0 {
         fail Text.parse("<red>You cannot use this command right now because you recently died. Wait {death_timer / 1000}s.")
     }
@@ -269,7 +268,6 @@ pub fn home(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! Text {
     if not found_home {
         fail Text.parse("<red>Home '{name}' not found. Use /sethome to set a home or /listhomes to see shared homes.")
     }
-
 
     let world = match ctx.world_by_name(home_location.world) {
         ok(world) => world,
@@ -1151,9 +1149,8 @@ pub fn tpuser(ctx: RegionCtx, src: Source, target: Player, mode: String = "") ->
 
     var saved = try Saved.of(ctx, player)
 
-
     let now: i64 = try ctx.server_now_millis()
-    let cooldown: i64 = Cooldowns{}.tp
+    let cooldown: i64 = Cooldowns {}.tp
 
     let tp_lock_key = "tp_lock"
     let self_tp_lock_last: i64 = saved.last_run.get(tp_lock_key) ?? 0
@@ -1163,7 +1160,7 @@ pub fn tpuser(ctx: RegionCtx, src: Source, target: Player, mode: String = "") ->
     }
 
     let death_last: i64 = saved.last_death.get("death") ?? 0
-    let death_timer = get_cooldown(death_last, Cooldowns{}.death, now)
+    let death_timer = get_cooldown(death_last, Cooldowns {}.death, now)
     if death_timer > 0 {
         fail Text.parse("<red>You cannot send teleport requests right now because you recently died. Wait {death_timer / 1000}s.")
     }
@@ -1213,7 +1210,7 @@ pub fn tpuser(ctx: RegionCtx, src: Source, target: Player, mode: String = "") ->
     }
 
     let target_death_last: i64 = target_saved.last_death.get("death") ?? 0
-    let target_death_timer = get_cooldown(target_death_last, Cooldowns{}.death, now)
+    let target_death_timer = get_cooldown(target_death_last, Cooldowns {}.death, now)
     if target_death_timer > 0 {
         fail Text.parse("<red>{target_name} cannot receive teleport requests right now because they recently died. Wait {target_death_timer / 1000}s.")
     }
@@ -1250,9 +1247,8 @@ pub fn tphere(ctx: RegionCtx, src: Source, target: Player, mode: String = "") ->
 
     var saved = try Saved.of(ctx, player)
 
-
     let now: i64 = try ctx.server_now_millis()
-    let cooldown: i64 = Cooldowns{}.tp
+    let cooldown: i64 = Cooldowns {}.tp
 
     let tp_lock_key = "tp_lock"
     let self_tp_lock_last: i64 = saved.last_run.get(tp_lock_key) ?? 0
@@ -1262,7 +1258,7 @@ pub fn tphere(ctx: RegionCtx, src: Source, target: Player, mode: String = "") ->
     }
 
     let death_last: i64 = saved.last_death.get("death") ?? 0
-    let death_timer = get_cooldown(death_last, Cooldowns{}.death, now)
+    let death_timer = get_cooldown(death_last, Cooldowns {}.death, now)
     if death_timer > 0 {
         fail Text.parse("<red>You cannot send teleport requests right now because you recently died. Wait {death_timer / 1000}s.")
     }
@@ -1312,7 +1308,7 @@ pub fn tphere(ctx: RegionCtx, src: Source, target: Player, mode: String = "") ->
     }
 
     let target_death_last: i64 = target_saved.last_death.get("death") ?? 0
-    let target_death_timer = get_cooldown(target_death_last, Cooldowns{}.death, now)
+    let target_death_timer = get_cooldown(target_death_last, Cooldowns {}.death, now)
     if target_death_timer > 0 {
         fail Text.parse("<red>{target_name} cannot receive teleport requests right now because they recently died. Wait {target_death_timer / 1000}s.")
     }
@@ -1356,7 +1352,6 @@ pub fn tpaccept(ctx: RegionCtx, src: Source, requester: Player) -> Text ! Text {
         fail Text.parse("<red>No pending teleport request from '{requester_name}'.")
     }
 
-
     let player_name = try ctx.player_name(player)
 
     var requester_saved = try Saved.of(ctx, requester_player)
@@ -1393,7 +1388,7 @@ pub fn tpaccept(ctx: RegionCtx, src: Source, requester: Player) -> Text ! Text {
     }
 
     let now: i64 = try ctx.server_now_millis()
-    let cooldown: i64 = Cooldowns{}.tp
+    let cooldown: i64 = Cooldowns {}.tp
     let tp_lock_key = "tp_lock"
 
     let requester_lock_last: i64 = requester_saved.last_run.get(tp_lock_key) ?? 0
@@ -1410,13 +1405,13 @@ pub fn tpaccept(ctx: RegionCtx, src: Source, requester: Player) -> Text ! Text {
     }
 
     let accepter_death_last: i64 = saved.last_death.get("death") ?? 0
-    let accepter_death_timer = get_cooldown(accepter_death_last, Cooldowns{}.death, now)
+    let accepter_death_timer = get_cooldown(accepter_death_last, Cooldowns {}.death, now)
     if accepter_death_timer > 0 {
         fail Text.parse("<red>You cannot accept teleport requests right now because you recently died. Wait {accepter_death_timer / 1000}s.")
     }
 
     let requester_death_last: i64 = requester_saved.last_death.get("death") ?? 0
-    let requester_death_timer = get_cooldown(requester_death_last, Cooldowns{}.death, now)
+    let requester_death_timer = get_cooldown(requester_death_last, Cooldowns {}.death, now)
     if requester_death_timer > 0 {
         try send_player_message(ctx, requester_player, "\{text:\"Your teleport request to {player_name} could not be accepted because you recently died ({requester_death_timer / 1000}s cooldown).\",color:\"red\"\}")
         fail Text.parse("<red>You cannot accept {requester_name}'s teleport request because they recently died ({requester_death_timer / 1000}s cooldown).")
@@ -1550,7 +1545,6 @@ pub fn tpdeny(ctx: RegionCtx, src: Source, requester: Player) -> Text ! Text {
     if not saved.incoming_tp_requests.contains(requester_name) {
         fail Text.parse("<red>No pending teleport request from '{requester_name}'.")
     }
-
 
     let player_name = try ctx.player_name(player)
     let now: i64 = try ctx.server_now_millis()
@@ -2253,7 +2247,6 @@ pub fn settings(ctx: RegionCtx, src: Source, setting: SettingsKey, value: Settin
         return Text.parse("<green>Offline shared-home teleports are now <red>disabled</red>.")
     }
 
-
     // Request permission modes
     if setting_lower == "blacklist" or setting_lower == "whitelist" {
         if value_lower != "teleportrequests" and value_lower != "sharerequests" {
@@ -2444,7 +2437,6 @@ pub fn tp_countdown(ctx: RegionCtx, captures: List<u8>) ! AbiError {
             ok(s) => s,
             err(_e) => return
         }
-
 
         var home_location = Place { world: String(""), x: 0.0, y: 0.0, z: 0.0, yaw: 0.0, pitch: 0.0 }
         var found_home = false

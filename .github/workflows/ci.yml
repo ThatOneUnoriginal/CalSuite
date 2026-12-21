@@ -47,6 +47,10 @@ jobs:
         working-directory: calcite-plugins/custom-commands
         run: calx check main.calx
 
+      - name: Run tests
+        working-directory: calcite-plugins/custom-commands
+        run: calx test main.calx
+
   build:
     name: Build
     needs: check

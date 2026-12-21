@@ -68,8 +68,14 @@ jobs:
           repository: ellipog/calcite
           path: calcite
 
-      - name: Install Calx
+      - name: Install Calx (Unix)
+        if: runner.os != 'Windows'
         run: curl -fsSL https://calxlang.com/install.sh | sh
+
+      - name: Install Calx (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: irm https://calxlang.com/install.ps1 | iex
 
       - name: Add Calx to PATH (Unix)
         if: runner.os != 'Windows'

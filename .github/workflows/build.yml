@@ -150,22 +150,29 @@ jobs:
           echo "Package contents:"
           find package -type f | sort
 
+      - name: Download Calcite (for --pack-plugin)
+        shell: bash
+        run: |
+          set -euo pipefail
+          ASSET_URL=$(curl -fsSL "https://api.github.com/repos/ellipog/calcite/releases?per_page=10" \
+            | python3 -c "import sys,json; rels=json.load(sys.stdin); print(next((a['browser_download_url'] for r in rels for a in r.get('assets',[]) if r.get('tag_name','').startswith('nightly-') and a['name']=='calcite-linux-x64.tar.gz'), ''))")
+          test -n "$ASSET_URL"
+          echo "Downloading Calcite: $ASSET_URL"
+          mkdir -p tools/calcite
+          curl -fsSL "$ASSET_URL" -o tools/calcite.tar.gz
+          tar -xzf tools/calcite.tar.gz -C tools/calcite --strip-components=1
+          chmod +x tools/calcite/calcite
+          ./tools/calcite/calcite --help >/dev/null 2>&1 || true
+
       - name: Create .calcite package
         shell: bash
         env:
           PACKAGE_NAME: ${{ steps.package_name.outputs.name }}
         run: |
-          python3 - <<'PY'
-          import os, pathlib, zipfile
-          root = pathlib.Path('package')
-          out = pathlib.Path(os.environ['PACKAGE_NAME'])
-          with zipfile.ZipFile(out, 'w', compression=zipfile.ZIP_DEFLATED) as z:
-              # .calcite bundle layout: plugin.toml + native/<os>-<arch>.<ext>
-              for path in sorted(root.rglob('*')):
-                  if path.is_file():
-                      z.write(path, path.relative_to(root).as_posix())
-          print(f'Created {out} ({out.stat().st_size} bytes)')
-          PY
+          set -euo pipefail
+          ./tools/calcite/calcite --pack-plugin package
+          test -f package.calcite
+          mv package.calcite "$PACKAGE_NAME"
           echo "Bundle entries:"
           unzip -Z1 "$PACKAGE_NAME"
           test -f "$PACKAGE_NAME"

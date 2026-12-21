@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions or Ideas
+    url: https://github.com/ThatOneUnoriginal/CalSuite/discussions
+    about: Ask questions or share ideas in Discussions.
+  - name: Security Issue
+    url: https://github.com/ThatOneUnoriginal/CalSuite/security/advisories/new
+    about: Report a security vulnerability privately.
+  - name: Calcite Server or SDK Bug
+    url: https://github.com/ellipog/calcite/issues
+    about: Report bugs in the Calcite server or SDK upstream.

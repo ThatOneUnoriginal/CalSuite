@@ -1,5 +1,5 @@
 
-import calcite.{AbiError, Location, Player, RegionCtx, World}
+import calcite.{AbiError, Location, Player, RegionCtx, Uuid, World}
 import calcite.attrs.{Owner, command, on, plugin, save, session, task}
 import calcite.kit.{Argument, Event, Place, Source, TaskOn, Text}
 import std.nbt.{Tag, decode_any, encode_any, parse_snbt}
@@ -29,6 +29,7 @@ fn send_player_message(ctx: RegionCtx, player: Player, snbt: String) ! Text {
 @plugin(id: "calsuite", name: "CalSuite", version: "0.1.0")
 pub struct CalSuite {
     saved: Saved
+    global_data: GlobalData
     pending_teleport: PendingTeleport
     sethome: Sethome
     home: Home
@@ -49,8 +50,10 @@ pub struct CalSuite {
     tpcancel: Tpcancel
     tplist: Tplist
     settings: Settings
-    blocktp: Blocktp
-    unblocktp: Unblocktp
+    block: Block
+    unblock: Unblock
+    allow: Allow
+    deny: Deny
     tp_timeout: TpTimeout
     home_timeout: HomeTimeout
     tp_countdown: TpCountdown
@@ -66,17 +69,34 @@ pub struct Cooldowns {
     pub death: i64 = 360_000,
 }
 
+@save
+pub struct BlockRestrictions {
+    pub teleport_requests: bool = false,
+    pub share_requests: bool = false,
+}
+
+@save(per: Owner.Global)
+pub struct GlobalData {
+    pub name_to_uuid: SortedMap<String, String> = SortedMap<String, String>(),
+    pub uuid_to_name: SortedMap<String, String> = SortedMap<String, String>(),
+    pub blocks: SortedMap<String, BlockRestrictions> = SortedMap<String, BlockRestrictions>(),
+}
+
 @save(per: Owner.Player)
 pub struct Saved {
     pub home_location: SortedMap<String, Place> = SortedMap<String, Place>(),
     pub last_run: SortedMap<String, i64> = SortedMap<String, i64>(),
     pub last_death: SortedMap<String, i64> = SortedMap<String, i64>(),
-    pub teleport_requests: bool = false,
     pub allow_offline_share_teleports: bool = false,
+    pub tp_request_mode: String = "blacklist",
+    pub share_request_mode: String = "blacklist",
+    pub tp_allow_users: SortedMap<String, bool> = SortedMap<String, bool>(),
+    pub share_allow_users: SortedMap<String, bool> = SortedMap<String, bool>(),
     pub incoming_tp_requests: SortedMap<String, i64> = SortedMap<String, i64>(),
     pub outgoing_tp_request: String = ""
     pub outgoing_tp_kind: String = ""
     pub blocked_tp_users: SortedMap<String, bool> = SortedMap<String, bool>(),
+    pub blocked_share_users: SortedMap<String, bool> = SortedMap<String, bool>(),
     pub shared_with_me: SortedMap<String, SharedHomeRef> = SortedMap<String, SharedHomeRef>(),
     pub shared_out: SortedMap<String, SharedHomeRef> = SortedMap<String, SharedHomeRef>(),
     pub incoming_home_requests: SortedMap<String, HomeRequest> = SortedMap<String, HomeRequest>(),
@@ -200,6 +220,14 @@ pub fn home(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! Text {
         found_home = true
     } else if saved.shared_with_me.contains(name) {
         let shared = saved.shared_with_me[name].copy()
+        let gblocks = try GlobalData.of(ctx)
+        let player_uuid_s = uuid_to_string(try ctx.player_uuid(player))
+        let (owner_found, owner_uuid_s, _ocn) = resolve_identity(ctx, gblocks, shared.owner.copy())
+        if owner_found and is_share_blocked(gblocks, player_uuid_s.copy(), owner_uuid_s.copy()) {
+            _ = saved.shared_with_me.remove(name)
+            try saved.put(ctx, player)
+            fail Text.parse("<red>This shared home is no longer accessible because sharing is blocked.")
+        }
         match ctx.player_by_name(shared.owner.copy()) {
             ok(owner_player) => {
                 let owner_saved = try Saved.of(ctx, owner_player)
@@ -642,6 +670,15 @@ pub fn sharehome(ctx: RegionCtx, src: Source, home_name: String, target: Player,
     }
 
     var target_saved = try Saved.of(ctx, target_player)
+    let gblocks = try GlobalData.of(ctx)
+    let player_uuid_s = uuid_to_string(try ctx.player_uuid(player))
+    let target_uuid_s = uuid_to_string(try ctx.player_uuid(target_player))
+    if is_share_blocked(gblocks, player_uuid_s.copy(), target_uuid_s.copy()) {
+        fail Text.parse("<red>Home sharing requests are blocked between you and '{target_name}'.")
+    }
+    if target_saved.share_request_mode == "whitelist" and (not target_saved.share_allow_users.contains(player_uuid_s.copy())) {
+        fail Text.parse("<red>{target_name} is only accepting home share requests from approved players.")
+    }
     if target_saved.incoming_home_requests.contains(player_name) {
         if mode.to_lower_root() == "override" {
             _ = target_saved.incoming_home_requests.remove(player_name)
@@ -742,6 +779,15 @@ pub fn invitehome(ctx: RegionCtx, src: Source, home_name: String, target: Player
     }
 
     var target_saved = try Saved.of(ctx, target_player)
+    let gblocks = try GlobalData.of(ctx)
+    let player_uuid_s = uuid_to_string(try ctx.player_uuid(player))
+    let target_uuid_s = uuid_to_string(try ctx.player_uuid(target_player))
+    if is_share_blocked(gblocks, player_uuid_s.copy(), target_uuid_s.copy()) {
+        fail Text.parse("<red>Home sharing requests are blocked between you and '{target_name}'.")
+    }
+    if target_saved.share_request_mode == "whitelist" and (not target_saved.share_allow_users.contains(player_uuid_s.copy())) {
+        fail Text.parse("<red>{target_name} is only accepting home share requests from approved players.")
+    }
     if target_saved.incoming_home_requests.contains(player_name) {
         if mode.to_lower_root() == "override" {
             _ = target_saved.incoming_home_requests.remove(player_name)
@@ -811,6 +857,34 @@ pub fn homeyes(ctx: RegionCtx, src: Source, requester: Player) -> Text ! Text {
     if requester_saved.outgoing_home_request_to != player_name or requester_saved.outgoing_home_request_home != req.home or requester_saved.outgoing_home_request_kind != req.kind {
         try saved.put(ctx, player)
         fail Text.parse("<red>That home request is no longer valid.")
+    }
+
+    let gblocks = try GlobalData.of(ctx)
+    let player_uuid_s = uuid_to_string(try ctx.player_uuid(player))
+    let requester_uuid_s = uuid_to_string(try ctx.player_uuid(requester_player))
+    if is_share_blocked(gblocks, player_uuid_s.copy(), requester_uuid_s.copy()) {
+        try saved.put(ctx, player)
+        if requester_saved.outgoing_home_request_to == player_name {
+            requester_saved.outgoing_home_request_to = ""
+            requester_saved.outgoing_home_request_home = ""
+            requester_saved.outgoing_home_request_kind = ""
+            requester_saved.outgoing_home_request_at = 0
+            try requester_saved.put(ctx, requester_player)
+        }
+        try send_player_message(ctx, requester_player, "\{text:\"Your home {req.kind} request to {player_name} was cancelled because sharing is blocked.\",color:\"yellow\"\}")
+        fail Text.parse("<red>Cannot accept: home sharing is blocked between you and '{requester_name}'.")
+    }
+    if saved.share_request_mode == "whitelist" and (not saved.share_allow_users.contains(requester_uuid_s.copy())) {
+        try saved.put(ctx, player)
+        if requester_saved.outgoing_home_request_to == player_name {
+            requester_saved.outgoing_home_request_to = ""
+            requester_saved.outgoing_home_request_home = ""
+            requester_saved.outgoing_home_request_kind = ""
+            requester_saved.outgoing_home_request_at = 0
+            try requester_saved.put(ctx, requester_player)
+        }
+        try send_player_message(ctx, requester_player, "\{text:\"Your home {req.kind} request to {player_name} was cancelled because you are not approved.\",color:\"yellow\"\}")
+        fail Text.parse("<red>Cannot accept: '{requester_name}' is not on your home-share whitelist.")
     }
 
     // Clear outgoing on requester
@@ -1121,12 +1195,15 @@ pub fn tpuser(ctx: RegionCtx, src: Source, target: Player, mode: String = "") ->
     let target_name = try ctx.player_name(target_player)
     var target_saved = try Saved.of(ctx, target_player)
 
-    if saved.blocked_tp_users.contains(target_name) or target_saved.blocked_tp_users.contains(player_name) {
+    let gblocks = try GlobalData.of(ctx)
+    let player_uuid_s = uuid_to_string(try ctx.player_uuid(player))
+    let target_uuid_s = uuid_to_string(try ctx.player_uuid(target_player))
+    if is_tp_blocked(gblocks, player_uuid_s.copy(), target_uuid_s.copy()) {
         fail Text.parse("<red>Teleport requests between you and '{target_name}' are blocked.")
     }
 
-    if not target_saved.teleport_requests {
-        fail Text.parse("<red>{target_name} has disabled teleport requests. Teleport requests are denied by default. Ask them to use /settings allowTeleportRequests true to enable them.")
+    if target_saved.tp_request_mode == "whitelist" and (not target_saved.tp_allow_users.contains(player_uuid_s.copy())) {
+        fail Text.parse("<red>{target_name} is only accepting teleport requests from approved players.")
     }
 
     let target_tp_lock_last: i64 = target_saved.last_run.get(tp_lock_key) ?? 0
@@ -1217,12 +1294,15 @@ pub fn tphere(ctx: RegionCtx, src: Source, target: Player, mode: String = "") ->
     let target_name = try ctx.player_name(target_player)
     var target_saved = try Saved.of(ctx, target_player)
 
-    if saved.blocked_tp_users.contains(target_name) or target_saved.blocked_tp_users.contains(player_name) {
+    let gblocks = try GlobalData.of(ctx)
+    let player_uuid_s = uuid_to_string(try ctx.player_uuid(player))
+    let target_uuid_s = uuid_to_string(try ctx.player_uuid(target_player))
+    if is_tp_blocked(gblocks, player_uuid_s.copy(), target_uuid_s.copy()) {
         fail Text.parse("<red>Teleport requests between you and '{target_name}' are blocked.")
     }
 
-    if not target_saved.teleport_requests {
-        fail Text.parse("<red>{target_name} has disabled teleport requests. Teleport requests are denied by default. Ask them to use /settings allowTeleportRequests true to enable them.")
+    if target_saved.tp_request_mode == "whitelist" and (not target_saved.tp_allow_users.contains(player_uuid_s.copy())) {
+        fail Text.parse("<red>{target_name} is only accepting teleport requests from approved players.")
     }
 
     let target_tp_lock_last: i64 = target_saved.last_run.get(tp_lock_key) ?? 0
@@ -1284,6 +1364,32 @@ pub fn tpaccept(ctx: RegionCtx, src: Source, requester: Player) -> Text ! Text {
         _ = saved.incoming_tp_requests.remove(requester_name)
         try saved.put(ctx, player)
         fail Text.parse("<red>That teleport request is no longer valid.")
+    }
+
+    let gblocks = try GlobalData.of(ctx)
+    let player_uuid_s = uuid_to_string(try ctx.player_uuid(player))
+    let requester_uuid_s = uuid_to_string(try ctx.player_uuid(requester_player))
+    if is_tp_blocked(gblocks, player_uuid_s.copy(), requester_uuid_s.copy()) {
+        _ = saved.incoming_tp_requests.remove(requester_name)
+        if requester_saved.outgoing_tp_request == player_name {
+            requester_saved.outgoing_tp_request = ""
+            requester_saved.outgoing_tp_kind = ""
+        }
+        try saved.put(ctx, player)
+        try requester_saved.put(ctx, requester_player)
+        try send_player_message(ctx, requester_player, "\{text:\"Your teleport request to {player_name} was cancelled because teleport requests are blocked.\",color:\"yellow\"\}")
+        fail Text.parse("<red>Cannot accept: teleport requests are blocked between you and '{requester_name}'.")
+    }
+    if saved.tp_request_mode == "whitelist" and (not saved.tp_allow_users.contains(requester_uuid_s.copy())) {
+        _ = saved.incoming_tp_requests.remove(requester_name)
+        if requester_saved.outgoing_tp_request == player_name {
+            requester_saved.outgoing_tp_request = ""
+            requester_saved.outgoing_tp_kind = ""
+        }
+        try saved.put(ctx, player)
+        try requester_saved.put(ctx, requester_player)
+        try send_player_message(ctx, requester_player, "\{text:\"Your teleport request to {player_name} was cancelled because you are not approved.\",color:\"yellow\"\}")
+        fail Text.parse("<red>Cannot accept: '{requester_name}' is not on your teleport whitelist.")
     }
 
     let now: i64 = try ctx.server_now_millis()
@@ -1547,45 +1653,494 @@ pub fn tplist(ctx: RegionCtx, src: Source, filter: TpListFilter?) -> Text ! Text
     return Text.parse(lines)
 }
 
-@command("blocktp", aliases: "btp")
-pub fn blocktp(ctx: RegionCtx, src: Source, target: Player) -> Text ! Text {
+pub struct BlockAction {
+    pub text: String = ""
+}
+
+impl Argument for BlockAction {
+    const READS: str = "word"
+
+    fn parse_arg(raw: String) -> BlockAction ! String {
+        let lower = raw.to_lower_root()
+        if lower == "teleportrequests" or lower == "sharerequests" or lower == "list" or lower == "all" {
+            return BlockAction { text: lower }
+        }
+        fail "Invalid action. Use 'teleportRequests', 'shareRequests', 'list', or 'all'."
+    }
+
+    fn suggest_arg(partial: String) -> List<String> {
+        let p = partial.to_lower_root()
+        var out = List<String>()
+        let a = String("teleportRequests")
+        let b = String("shareRequests")
+        let c = String("list")
+        let d = String("all")
+        if a.to_lower_root().starts_with(p.copy()) { out.push(a) }
+        if b.to_lower_root().starts_with(p.copy()) { out.push(b) }
+        if c.to_lower_root().starts_with(p.copy()) { out.push(c) }
+        if d.to_lower_root().starts_with(p) { out.push(d) }
+        return out
+    }
+}
+
+pub struct RestrictionAction {
+    pub text: String = ""
+}
+
+impl Argument for RestrictionAction {
+    const READS: str = "word"
+
+    fn parse_arg(raw: String) -> RestrictionAction ! String {
+        let lower = raw.to_lower_root()
+        if lower == "teleportrequests" or lower == "sharerequests" or lower == "all" {
+            return RestrictionAction { text: lower }
+        }
+        fail "Invalid action. Use 'teleportRequests', 'shareRequests', or 'all'."
+    }
+
+    fn suggest_arg(partial: String) -> List<String> {
+        let p = partial.to_lower_root()
+        var out = List<String>()
+        let a = String("teleportRequests")
+        let b = String("shareRequests")
+        let d = String("all")
+        if a.to_lower_root().starts_with(p.copy()) { out.push(a) }
+        if b.to_lower_root().starts_with(p.copy()) { out.push(b) }
+        if d.to_lower_root().starts_with(p) { out.push(d) }
+        return out
+    }
+}
+
+pub struct BlockStateArg {
+    pub text: String = "on"
+}
+
+impl Argument for BlockStateArg {
+    const READS: str = "word"
+
+    fn parse_arg(raw: String) -> BlockStateArg ! String {
+        let lower = raw.to_lower_root()
+        if lower == "on" or lower == "off" or lower == "true" or lower == "false" or lower == "remove" or lower == "unblock" {
+            return BlockStateArg { text: lower }
+        }
+        fail "Invalid state. Use 'on' or 'off'."
+    }
+
+    fn suggest_arg(partial: String) -> List<String> {
+        let p = partial.to_lower_root()
+        var out = List<String>()
+        let a = String("on")
+        let b = String("off")
+        if a.starts_with(p.copy()) { out.push(a) }
+        if b.starts_with(p) { out.push(b) }
+        return out
+    }
+}
+
+fn norm_name(name: String) -> String {
+    return name.to_lower_root()
+}
+
+fn uuid_to_string(u: Uuid) -> String {
+    return "{u}"
+}
+
+fn block_key(blocker_uuid: String, blocked_uuid: String) -> String {
+    return "{blocker_uuid}:{blocked_uuid}"
+}
+
+fn get_restrictions(g: GlobalData, blocker_uuid: String, blocked_uuid: String) -> BlockRestrictions {
+    let key = block_key(blocker_uuid.copy(), blocked_uuid.copy())
+    if g.blocks.contains(key) {
+        return g.blocks[key]
+    }
+    return BlockRestrictions { teleport_requests: false, share_requests: false }
+}
+
+fn is_tp_blocked(g: GlobalData, a_uuid: String, b_uuid: String) -> bool {
+    let ab = get_restrictions(g, a_uuid.copy(), b_uuid.copy())
+    if ab.teleport_requests { return true }
+    let ba = get_restrictions(g, b_uuid, a_uuid)
+    return ba.teleport_requests
+}
+
+fn is_share_blocked(g: GlobalData, a_uuid: String, b_uuid: String) -> bool {
+    let ab = get_restrictions(g, a_uuid.copy(), b_uuid.copy())
+    if ab.share_requests { return true }
+    let ba = get_restrictions(g, b_uuid, a_uuid)
+    return ba.share_requests
+}
+
+fn set_restriction(g: mut GlobalData, blocker_uuid: String, blocked_uuid: String, kind: String, enabled: bool) {
+    let key = block_key(blocker_uuid.copy(), blocked_uuid.copy())
+    var r = get_restrictions(g, blocker_uuid, blocked_uuid)
+    if kind == "teleportrequests" {
+        r.teleport_requests = enabled
+    }
+    if kind == "sharerequests" {
+        r.share_requests = enabled
+    }
+    if (not r.teleport_requests) and (not r.share_requests) {
+        _ = g.blocks.remove(key)
+    } else {
+        g.blocks.insert(key, r)
+    }
+}
+
+fn resolve_identity(ctx: RegionCtx, g: GlobalData, name: String) -> (bool, String, String) {
+    // returns (found, uuid, canonical_name)
+    match ctx.player_by_name(name.copy()) {
+        ok(p) => {
+            match ctx.player_uuid(p) {
+                ok(u) => {
+                    let uuid = uuid_to_string(u)
+                    let cname = match ctx.player_name(p) {
+                        ok(n) => n,
+                        err(_e) => name.copy()
+                    }
+                    return (true, uuid, cname)
+                },
+                err(_e) => {}
+            }
+        },
+        err(_e) => {}
+    }
+    let lower = norm_name(name.copy())
+    if g.name_to_uuid.contains(lower) {
+        let uuid = g.name_to_uuid[lower].copy()
+        var cname = name.copy()
+        if g.uuid_to_name.contains(uuid) {
+            cname = g.uuid_to_name[uuid].copy()
+        }
+        return (true, uuid, cname)
+    }
+    return (false, String(""), name.copy())
+}
+
+fn cache_player_identity(g: mut GlobalData, name: String, uuid: String) {
+    g.name_to_uuid.insert(norm_name(name.copy()), uuid.copy())
+    g.uuid_to_name.insert(uuid.copy(), name.copy())
+}
+
+fn cancel_tp_between(ctx: RegionCtx, a_name: String, b_name: String, notify: bool) ! AbiError {
+    match ctx.player_by_name(a_name.copy()) {
+        ok(a_player) => {
+            match Saved.of(ctx, a_player) {
+                ok(a_saved_val) => {
+                    var a_saved = a_saved_val
+                    var changed = false
+                    if a_saved.outgoing_tp_request == b_name {
+                        a_saved.outgoing_tp_request = ""
+                        a_saved.outgoing_tp_kind = ""
+                        changed = true
+                        if notify {
+                            match send_player_message(ctx, a_player, "\{text:\"Your teleport request to {b_name} was cancelled due to a block.\",color:\"yellow\"\}") { ok => {}, err(_e) => {} }
+                        }
+                    }
+                    if a_saved.incoming_tp_requests.contains(b_name) {
+                        _ = a_saved.incoming_tp_requests.remove(b_name)
+                        changed = true
+                        if notify {
+                            match send_player_message(ctx, a_player, "\{text:\"Pending teleport request from {b_name} was cancelled due to a block.\",color:\"yellow\"\}") { ok => {}, err(_e) => {} }
+                        }
+                    }
+                    if changed {
+                        match a_saved.put(ctx, a_player) { ok => {}, err(_e) => {} }
+                    }
+                },
+                err(_e) => {}
+            }
+        },
+        err(_e) => {}
+    }
+}
+
+fn revoke_shares_between(ctx: RegionCtx, owner_name: String, recipient_name: String, notify: bool) ! AbiError {
+    match ctx.player_by_name(owner_name.copy()) {
+        ok(owner_player) => {
+            match Saved.of(ctx, owner_player) {
+                ok(owner_saved_val) => {
+                    var owner_saved = owner_saved_val
+                    var changed = false
+                    var keys = List<String>()
+                    for (k, v) in owner_saved.shared_out {
+                        if v.owner == recipient_name {
+                            keys.push(k.copy())
+                        }
+                    }
+                    for k in keys {
+                        let share_ref = owner_saved.shared_out[k].copy()
+                        _ = owner_saved.shared_out.remove(k.copy())
+                        changed = true
+                        let in_key = home_share_key(owner_name.copy(), share_ref.home.copy())
+                        match ctx.player_by_name(recipient_name.copy()) {
+                            ok(recipient_player) => {
+                                match Saved.of(ctx, recipient_player) {
+                                    ok(recipient_saved_val) => {
+                                        var recipient_saved = recipient_saved_val
+                                        if recipient_saved.shared_with_me.contains(in_key) {
+                                            _ = recipient_saved.shared_with_me.remove(in_key)
+                                            match recipient_saved.put(ctx, recipient_player) { ok => {}, err(_e) => {} }
+                                        }
+                                        if notify {
+                                            match send_player_message(ctx, recipient_player, "\{text:\"Shared home '{owner_name}:{share_ref.home}' was removed because sharing was blocked.\",color:\"yellow\"\}") { ok => {}, err(_e) => {} }
+                                        }
+                                    },
+                                    err(_e) => {}
+                                }
+                            },
+                            err(_e) => {}
+                        }
+                        if notify {
+                            match send_player_message(ctx, owner_player, "\{text:\"You no longer share home '{share_ref.home}' with {recipient_name} because sharing was blocked.\",color:\"yellow\"\}") { ok => {}, err(_e) => {} }
+                        }
+                    }
+                    if changed {
+                        match owner_saved.put(ctx, owner_player) { ok => {}, err(_e) => {} }
+                    }
+                },
+                err(_e) => {}
+            }
+        },
+        err(_e) => {}
+    }
+}
+
+fn cancel_home_requests_between(ctx: RegionCtx, a_name: String, b_name: String, notify: bool) ! AbiError {
+    match ctx.player_by_name(a_name.copy()) {
+        ok(a_player) => {
+            match Saved.of(ctx, a_player) {
+                ok(a_saved_val) => {
+                    var a_saved = a_saved_val
+                    var changed = false
+                    if a_saved.outgoing_home_request_to == b_name {
+                        let kind = a_saved.outgoing_home_request_kind.copy()
+                        let home_name = a_saved.outgoing_home_request_home.copy()
+                        a_saved.outgoing_home_request_to = ""
+                        a_saved.outgoing_home_request_home = ""
+                        a_saved.outgoing_home_request_kind = ""
+                        a_saved.outgoing_home_request_at = 0
+                        changed = true
+                        if notify {
+                            match send_player_message(ctx, a_player, "\{text:\"Your home {kind} request to {b_name} for '{home_name}' was cancelled due to a block.\",color:\"yellow\"\}") { ok => {}, err(_e) => {} }
+                        }
+                    }
+                    if a_saved.incoming_home_requests.contains(b_name) {
+                        let req = a_saved.incoming_home_requests[b_name].copy()
+                        _ = a_saved.incoming_home_requests.remove(b_name)
+                        changed = true
+                        if notify {
+                            match send_player_message(ctx, a_player, "\{text:\"Pending home {req.kind} request from {b_name} for '{req.home}' was cancelled due to a block.\",color:\"yellow\"\}") { ok => {}, err(_e) => {} }
+                        }
+                    }
+                    if changed {
+                        match a_saved.put(ctx, a_player) { ok => {}, err(_e) => {} }
+                    }
+                },
+                err(_e) => {}
+            }
+        },
+        err(_e) => {}
+    }
+}
+
+fn apply_block_side_effects(ctx: RegionCtx, a_name: String, b_name: String, tp: bool, share: bool) ! AbiError {
+    if tp {
+        try cancel_tp_between(ctx, a_name.copy(), b_name.copy(), true)
+        try cancel_tp_between(ctx, b_name.copy(), a_name.copy(), true)
+    }
+    if share {
+        try cancel_home_requests_between(ctx, a_name.copy(), b_name.copy(), true)
+        try cancel_home_requests_between(ctx, b_name.copy(), a_name.copy(), true)
+        try revoke_shares_between(ctx, a_name.copy(), b_name.copy(), true)
+        try revoke_shares_between(ctx, b_name.copy(), a_name.copy(), true)
+    }
+}
+
+fn block_action(ctx: RegionCtx, src: Source, target_name_raw: String, action: BlockAction, enable: bool) -> Text ! Text {
     let player = src.player() else {
         fail Text.parse("<red>This command can only be run by a player.")
     }
 
-    let target_player = target
-    let target_name = try ctx.player_name(target_player)
     let player_name = try ctx.player_name(player)
+    let player_uuid = try ctx.player_uuid(player)
+    let player_uuid_s = uuid_to_string(player_uuid)
 
-    if target_name == player_name {
+    var g = try GlobalData.of(ctx)
+    cache_player_identity(mut g, player_name.copy(), player_uuid_s.copy())
+
+    let (found, target_uuid_s, target_name) = resolve_identity(ctx, g, target_name_raw.copy())
+    if not found {
+        try g.put(ctx)
+        fail Text.parse("<red>Could not find player '{target_name_raw}'. They must be online or have joined before.")
+    }
+
+    // refresh cache if online resolved
+    match ctx.player_by_name(target_name.copy()) {
+        ok(p) => {
+            match ctx.player_uuid(p) {
+                ok(u) => { cache_player_identity(mut g, target_name.copy(), uuid_to_string(u)) },
+                err(_e) => {}
+            }
+        },
+        err(_e) => {}
+    }
+
+    if target_uuid_s == player_uuid_s {
+        try g.put(ctx)
         fail Text.parse("<red>You cannot block yourself.")
     }
 
-    var saved = try Saved.of(ctx, player)
-    saved.blocked_tp_users.insert(target_name.copy(), true)
-    try saved.put(ctx, player)
+    if action.text == "list" {
+        let r = get_restrictions(g, player_uuid_s.copy(), target_uuid_s.copy())
+        var lines = "<gold>Block restrictions for {target_name}:</gold>"
+        if r.teleport_requests {
+            lines = "{lines}\n<red>- teleportRequests: blocked</red>"
+        } else {
+            lines = "{lines}\n<gray>- teleportRequests: allowed</gray>"
+        }
+        if r.share_requests {
+            lines = "{lines}\n<red>- shareRequests: blocked</red>"
+        } else {
+            lines = "{lines}\n<gray>- shareRequests: allowed</gray>"
+        }
+        try g.put(ctx)
+        return Text.parse(lines)
+    }
 
-    return Text.parse("<green>Blocked teleport requests between you and '{target_name}'.")
+    let mut_tp = action.text == "teleportrequests" or action.text == "all"
+    let mut_share = action.text == "sharerequests" or action.text == "all"
+
+    if mut_tp { set_restriction(mut g, player_uuid_s.copy(), target_uuid_s.copy(), String("teleportrequests"), enable) }
+    if mut_share { set_restriction(mut g, player_uuid_s.copy(), target_uuid_s.copy(), String("sharerequests"), enable) }
+
+    try g.put(ctx)
+
+    if enable {
+        try apply_block_side_effects(ctx, player_name.copy(), target_name.copy(), mut_tp, mut_share)
+        if action.text == "all" {
+            return Text.parse("<green>Blocked all interactions for '{target_name}'.")
+        }
+        return Text.parse("<green>Blocked {action.text} for '{target_name}'.")
+    }
+
+    if action.text == "all" {
+        return Text.parse("<green>Removed all block restrictions for '{target_name}'.")
+    }
+    return Text.parse("<green>Unblocked {action.text} for '{target_name}'.")
 }
 
-@command("unblocktp", aliases: "ubtp")
-pub fn unblocktp(ctx: RegionCtx, src: Source, target: Player) -> Text ! Text {
+fn allow_deny_action(ctx: RegionCtx, src: Source, target_name_raw: String, action_text: String, is_allow: bool) -> Text ! Text {
     let player = src.player() else {
         fail Text.parse("<red>This command can only be run by a player.")
     }
 
-    let target_player = target
-    let target_name = try ctx.player_name(target_player)
+    let player_name = try ctx.player_name(player)
+    let player_uuid = try ctx.player_uuid(player)
+    let player_uuid_s = uuid_to_string(player_uuid)
 
-    var saved = try Saved.of(ctx, player)
-    if not saved.blocked_tp_users.contains(target_name) {
-        fail Text.parse("<red>'{target_name}' is not blocked.")
+    var g = try GlobalData.of(ctx)
+    cache_player_identity(mut g, player_name.copy(), player_uuid_s.copy())
+
+    let (found, target_uuid_s, target_name) = resolve_identity(ctx, g, target_name_raw.copy())
+    if not found {
+        try g.put(ctx)
+        fail Text.parse("<red>Could not find player '{target_name_raw}'. They must be online or have joined before.")
+    }
+    if target_uuid_s == player_uuid_s {
+        try g.put(ctx)
+        fail Text.parse("<red>You cannot target yourself.")
     }
 
-    _ = saved.blocked_tp_users.remove(target_name)
-    try saved.put(ctx, player)
+    var saved = try Saved.of(ctx, player)
+    let wants_tp = action_text == "teleportrequests" or action_text == "all"
+    let wants_share = action_text == "sharerequests" or action_text == "all"
+    if not wants_tp and not wants_share {
+        fail Text.parse("<red>Invalid action. Use 'teleportRequests', 'shareRequests', or 'all'.")
+    }
 
-    return Text.parse("<green>Unblocked teleport requests between you and '{target_name}'.")
+    let tp_whitelist = saved.tp_request_mode == "whitelist"
+    let share_whitelist = saved.share_request_mode == "whitelist"
+
+    let mut_tp = wants_tp and tp_whitelist
+    let mut_share = wants_share and share_whitelist
+
+    if (wants_tp and not tp_whitelist) or (wants_share and not share_whitelist) {
+        if action_text != "all" {
+            try g.put(ctx)
+            fail Text.parse("<red>That category is in blacklist mode. Enable whitelist mode first with /settings whitelist {action_text}.")
+        }
+    }
+
+    if action_text == "all" and not mut_tp and not mut_share {
+        try g.put(ctx)
+        fail Text.parse("<red>Neither category is in whitelist mode. Enable whitelist mode first.")
+    }
+
+    if mut_tp {
+        if is_allow {
+            saved.tp_allow_users.insert(target_uuid_s.copy(), true)
+        } else {
+            _ = saved.tp_allow_users.remove(target_uuid_s.copy())
+        }
+    }
+    if mut_share {
+        if is_allow {
+            saved.share_allow_users.insert(target_uuid_s.copy(), true)
+        } else {
+            _ = saved.share_allow_users.remove(target_uuid_s.copy())
+        }
+    }
+
+    try saved.put(ctx, player)
+    try g.put(ctx)
+
+    if not is_allow {
+        // Removing whitelist approval cancels pending requests from that player to executor in affected category
+        if mut_tp {
+            try cancel_tp_between(ctx, target_name.copy(), player_name.copy(), true)
+        }
+        if mut_share {
+            try cancel_home_requests_between(ctx, target_name.copy(), player_name.copy(), true)
+        }
+    }
+
+    if is_allow {
+        if action_text == "all" {
+            return Text.parse("<green>Allowed '{target_name}' for whitelist categories: {if mut_tp { "teleportRequests " } else { "" }}{if mut_share { "shareRequests" } else { "" }}.")
+        }
+        return Text.parse("<green>Allowed '{target_name}' for {action_text}.")
+    }
+
+    if action_text == "all" {
+        return Text.parse("<green>Removed whitelist approval for '{target_name}' in: {if mut_tp { "teleportRequests " } else { "" }}{if mut_share { "shareRequests" } else { "" }}.")
+    }
+    return Text.parse("<green>Removed whitelist approval for '{target_name}' for {action_text}.")
+}
+
+@command("allow")
+pub fn allow(ctx: RegionCtx, src: Source, target: String, action: RestrictionAction) -> Text ! Text {
+    return try allow_deny_action(ctx, src, target, action.text.copy(), true)
+}
+
+@command("deny")
+pub fn deny(ctx: RegionCtx, src: Source, target: String, action: RestrictionAction) -> Text ! Text {
+    return try allow_deny_action(ctx, src, target, action.text.copy(), false)
+}
+
+@command("block")
+pub fn block(ctx: RegionCtx, src: Source, target: String, action: BlockAction, state: BlockStateArg?) -> Text ! Text {
+    let state_lower = match state {
+        some(sv) => sv.text.copy(),
+        none => String("on")
+    }
+    let enable = state_lower != "off" and state_lower != "false" and state_lower != "remove" and state_lower != "unblock"
+    return try block_action(ctx, src, target, action, enable)
+}
+
+@command("unblock")
+pub fn unblock(ctx: RegionCtx, src: Source, target: String, action: BlockAction) -> Text ! Text {
+    return try block_action(ctx, src, target, action, false)
 }
 
 pub struct TpListFilter {
@@ -1616,63 +2171,197 @@ impl Argument for TpListFilter {
     }
 }
 
-pub struct SettingName {
+pub struct SettingsKey {
     pub text: String = ""
 }
 
-impl Argument for SettingName {
+impl Argument for SettingsKey {
     const READS: str = "word"
 
-    fn parse_arg(raw: String) -> SettingName ! String {
+    fn parse_arg(raw: String) -> SettingsKey ! String {
         let lower = raw.to_lower_root()
-        if lower == "allowofflineshareteleports" or lower == "allowteleportrequests" {
-            return SettingName { text: lower }
+        if lower == "allowofflineshareteleports" or lower == "blacklist" or lower == "whitelist" {
+            return SettingsKey { text: lower }
         }
-        fail "Unknown setting. Use allowOfflineShareTeleports or allowTeleportRequests."
+        fail "Unknown setting. Use allowOfflineShareTeleports, blacklist, or whitelist."
     }
 
     fn suggest_arg(partial: String) -> List<String> {
         let p = partial.to_lower_root()
         var out = List<String>()
         let a = String("allowOfflineShareTeleports")
-        let b = String("allowTeleportRequests")
-        if a.to_lower_root().starts_with(p.copy()) {
-            out.push(a)
+        let b = String("blacklist")
+        let c = String("whitelist")
+        if a.to_lower_root().starts_with(p.copy()) { out.push(a) }
+        if b.starts_with(p.copy()) { out.push(b) }
+        if c.starts_with(p) { out.push(c) }
+        return out
+    }
+}
+
+pub struct SettingsValue {
+    pub text: String = ""
+}
+
+impl Argument for SettingsValue {
+    const READS: str = "word"
+
+    fn parse_arg(raw: String) -> SettingsValue ! String {
+        let lower = raw.to_lower_root()
+        if lower == "true" or lower == "false" or lower == "on" or lower == "off" or lower == "teleportrequests" or lower == "sharerequests" {
+            return SettingsValue { text: lower }
         }
-        if b.to_lower_root().starts_with(p) {
-            out.push(b)
-        }
+        fail "Invalid value. Use true/false or teleportRequests/shareRequests."
+    }
+
+    fn suggest_arg(partial: String) -> List<String> {
+        let p = partial.to_lower_root()
+        var out = List<String>()
+        let a = String("true")
+        let b = String("false")
+        let c = String("teleportRequests")
+        let d = String("shareRequests")
+        if a.starts_with(p.copy()) { out.push(a) }
+        if b.starts_with(p.copy()) { out.push(b) }
+        if c.to_lower_root().starts_with(p.copy()) { out.push(c) }
+        if d.to_lower_root().starts_with(p) { out.push(d) }
         return out
     }
 }
 
 @command("settings")
-pub fn settings(ctx: RegionCtx, src: Source, setting: SettingName, value: bool) -> Text ! Text {
+pub fn settings(ctx: RegionCtx, src: Source, setting: SettingsKey, value: SettingsValue) -> Text ! Text {
     let player = src.player() else {
         fail Text.parse("<red>This command can only be run by a player.")
     }
 
     var saved = try Saved.of(ctx, player)
+    let setting_lower = setting.text.copy()
+    let value_lower = value.text.copy()
 
-    if setting.text == "allowofflineshareteleports" {
-        saved.allow_offline_share_teleports = value
+    // Existing boolean settings
+    if setting_lower == "allowofflineshareteleports" {
+        if value_lower != "true" and value_lower != "false" and value_lower != "on" and value_lower != "off" {
+            fail Text.parse("<red>Invalid value. Use 'true' or 'false'.")
+        }
+        let enabled = value_lower == "true" or value_lower == "on"
+        saved.allow_offline_share_teleports = enabled
         try saved.put(ctx, player)
-        if value {
+        if enabled {
             return Text.parse("<green>Offline shared-home teleports are now enabled.")
         }
         return Text.parse("<green>Offline shared-home teleports are now <red>disabled</red>.")
     }
 
-    if setting.text == "allowteleportrequests" {
-        saved.teleport_requests = value
-        try saved.put(ctx, player)
-        if value {
-            return Text.parse("<green>Teleport requests are now allowed.")
+
+    // Request permission modes
+    if setting_lower == "blacklist" or setting_lower == "whitelist" {
+        if value_lower != "teleportrequests" and value_lower != "sharerequests" {
+            fail Text.parse("<red>Invalid category. Use 'teleportRequests' or 'shareRequests'.")
         }
-        return Text.parse("<green>Teleport requests are now <red>denied.")
+        let mode = if setting_lower == "blacklist" { String("blacklist") } else { String("whitelist") }
+        let player_name = try ctx.player_name(player)
+        let player_uuid = try ctx.player_uuid(player)
+        let player_uuid_s = uuid_to_string(player_uuid)
+
+        if value_lower == "teleportrequests" {
+            saved.tp_request_mode = mode.copy()
+            try saved.put(ctx, player)
+            if mode == "whitelist" {
+                // invalidate pending TP requests from players not approved
+                var g = try GlobalData.of(ctx)
+                cache_player_identity(mut g, player_name.copy(), player_uuid_s.copy())
+                // incoming requests
+                var to_remove = List<String>()
+                for (name, _ts) in saved.incoming_tp_requests {
+                    let (found, other_uuid, _cn) = resolve_identity(ctx, g, name.copy())
+                    var approved = false
+                    if found {
+                        approved = saved.tp_allow_users.contains(other_uuid)
+                    }
+                    // also allow if still somehow approved by name? no, uuid-based
+                    if not approved {
+                        to_remove.push(name.copy())
+                    }
+                }
+                // clean both sides for removed requests
+                for name in to_remove {
+                    _ = saved.incoming_tp_requests.remove(name.copy())
+                    match ctx.player_by_name(name.copy()) {
+                        ok(other_player) => {
+                            match Saved.of(ctx, other_player) {
+                                ok(other_saved_val) => {
+                                    var other_saved = other_saved_val
+                                    if other_saved.outgoing_tp_request == player_name {
+                                        other_saved.outgoing_tp_request = ""
+                                        other_saved.outgoing_tp_kind = ""
+                                        match other_saved.put(ctx, other_player) { ok => {}, err(_e) => {} }
+                                        match send_player_message(ctx, other_player, "\{text:\"Your teleport request to {player_name} was cancelled because they switched to whitelist mode.\",color:\"yellow\"\}") { ok => {}, err(_e) => {} }
+                                    }
+                                },
+                                err(_e) => {}
+                            }
+                        },
+                        err(_e) => {}
+                    }
+                }
+                try saved.put(ctx, player)
+                try g.put(ctx)
+                return Text.parse("<green>Teleport requests are now in <yellow>whitelist</yellow> mode. Only approved players can send you teleport requests.")
+            }
+            try saved.put(ctx, player)
+            return Text.parse("<green>Teleport requests are now in <yellow>blacklist</yellow> mode.")
+        }
+
+        if value_lower == "sharerequests" {
+            saved.share_request_mode = mode.copy()
+            if mode == "whitelist" {
+                var g = try GlobalData.of(ctx)
+                cache_player_identity(mut g, player_name.copy(), player_uuid_s.copy())
+                var to_remove = List<String>()
+                for (name, _req) in saved.incoming_home_requests {
+                    let (found, other_uuid, _cn) = resolve_identity(ctx, g, name.copy())
+                    var approved = false
+                    if found {
+                        approved = saved.share_allow_users.contains(other_uuid)
+                    }
+                    if not approved {
+                        to_remove.push(name.copy())
+                    }
+                }
+                for name in to_remove {
+                    let req = saved.incoming_home_requests[name].copy()
+                    _ = saved.incoming_home_requests.remove(name.copy())
+                    match ctx.player_by_name(name.copy()) {
+                        ok(other_player) => {
+                            match Saved.of(ctx, other_player) {
+                                ok(other_saved_val) => {
+                                    var other_saved = other_saved_val
+                                    if other_saved.outgoing_home_request_to == player_name {
+                                        other_saved.outgoing_home_request_to = ""
+                                        other_saved.outgoing_home_request_home = ""
+                                        other_saved.outgoing_home_request_kind = ""
+                                        other_saved.outgoing_home_request_at = 0
+                                        match other_saved.put(ctx, other_player) { ok => {}, err(_e) => {} }
+                                        match send_player_message(ctx, other_player, "\{text:\"Your home {req.kind} request to {player_name} was cancelled because they switched to whitelist mode.\",color:\"yellow\"\}") { ok => {}, err(_e) => {} }
+                                    }
+                                },
+                                err(_e) => {}
+                            }
+                        },
+                        err(_e) => {}
+                    }
+                }
+                try saved.put(ctx, player)
+                try g.put(ctx)
+                return Text.parse("<green>Home share requests are now in <yellow>whitelist</yellow> mode. Only approved players can send you home requests.")
+            }
+            try saved.put(ctx, player)
+            return Text.parse("<green>Home share requests are now in <yellow>blacklist</yellow> mode.")
+        }
     }
 
-    fail Text.parse("<red>Unknown setting. Use allowOfflineShareTeleports or allowTeleportRequests.")
+    fail Text.parse("<red>Unknown setting. Use allowOfflineShareTeleports, blacklist <teleportRequests|shareRequests>, or whitelist <teleportRequests|shareRequests>.")
 }
 
 fn tp_countdown_captures(kind: String, player_name: String, other_name: String, home_name: String, tp_kind: String, seq: i64, remaining: i64, home_owner: String = "") -> List<u8> {
@@ -1783,6 +2472,24 @@ pub fn tp_countdown(ctx: RegionCtx, captures: List<u8>) ! AbiError {
             found_home = true
         } else if saved.shared_with_me.contains(home_name) {
             let shared = saved.shared_with_me[home_name].copy()
+            match GlobalData.of(ctx) {
+                ok(gblocks) => {
+                    match ctx.player_uuid(player) {
+                        ok(puuid) => {
+                            let player_uuid_s = uuid_to_string(puuid)
+                            let (owner_found, owner_uuid_s, _ocn) = resolve_identity(ctx, gblocks, shared.owner.copy())
+                            if owner_found and is_share_blocked(gblocks, player_uuid_s.copy(), owner_uuid_s.copy()) {
+                                _ = saved.shared_with_me.remove(home_name)
+                                match saved.put(ctx, player) { ok => {}, err(_e) => {} }
+                                match send_player_message(ctx, player, "\{text:\"Teleport cancelled: this shared home is no longer accessible because sharing is blocked.\",color:\"red\"\}") { ok => {}, err(_e2) => {} }
+                                return
+                            }
+                        },
+                        err(_e) => {}
+                    }
+                },
+                err(_e) => {}
+            }
             match ctx.player_by_name(shared.owner.copy()) {
                 ok(owner_player) => {
                     let owner_saved = match Saved.of(ctx, owner_player) {
@@ -2175,6 +2882,91 @@ pub fn on_player_join(ctx: RegionCtx, e: Event) ! AbiError {
             },
             err(_e) => {}
         }
+    }
+
+    // Update name->uuid cache and enforce deferred block cleanups
+    match ctx.player_uuid(player) {
+        ok(player_uuid) => {
+            let player_uuid_s = uuid_to_string(player_uuid)
+            match GlobalData.of(ctx) {
+                ok(gval) => {
+                    var g = gval
+                    cache_player_identity(mut g, player_name.copy(), player_uuid_s.copy())
+
+                    // Deferred TP cleanup
+                    if saved.outgoing_tp_request != "" {
+                        let other = saved.outgoing_tp_request.copy()
+                        let (found_other, other_uuid, _cname) = resolve_identity(ctx, g, other.copy())
+                        if found_other and is_tp_blocked(g, player_uuid_s.copy(), other_uuid.copy()) {
+                            saved.outgoing_tp_request = ""
+                            saved.outgoing_tp_kind = ""
+                            // other side will be cleaned when they join/act
+                        }
+                    }
+                    // incoming TP requests
+                    var tp_in_to_remove = List<String>()
+                    for (name, _ts) in saved.incoming_tp_requests {
+                        let (found_other, other_uuid, _cname) = resolve_identity(ctx, g, name.copy())
+                        if found_other and is_tp_blocked(g, player_uuid_s.copy(), other_uuid.copy()) {
+                            tp_in_to_remove.push(name.copy())
+                        }
+                    }
+                    for name in tp_in_to_remove {
+                        _ = saved.incoming_tp_requests.remove(name.copy())
+                    }
+
+                    // Deferred home request cleanup
+                    if saved.outgoing_home_request_to != "" {
+                        let other = saved.outgoing_home_request_to.copy()
+                        let (found_other, other_uuid, _cname) = resolve_identity(ctx, g, other.copy())
+                        if found_other and is_share_blocked(g, player_uuid_s.copy(), other_uuid.copy()) {
+                            saved.outgoing_home_request_to = ""
+                            saved.outgoing_home_request_home = ""
+                            saved.outgoing_home_request_kind = ""
+                            saved.outgoing_home_request_at = 0
+                        }
+                    }
+                    var home_in_to_remove = List<String>()
+                    for (name, _req) in saved.incoming_home_requests {
+                        let (found_other, other_uuid, _cname) = resolve_identity(ctx, g, name.copy())
+                        if found_other and is_share_blocked(g, player_uuid_s.copy(), other_uuid.copy()) {
+                            home_in_to_remove.push(name.copy())
+                        }
+                    }
+                    for name in home_in_to_remove {
+                        _ = saved.incoming_home_requests.remove(name.copy())
+                    }
+
+                    // Reconcile shared homes blocked by share restrictions
+                    var shared_remove = List<String>()
+                    for (k, v) in saved.shared_with_me {
+                        let (found_owner, owner_uuid, _cname) = resolve_identity(ctx, g, v.owner.copy())
+                        if found_owner and is_share_blocked(g, player_uuid_s.copy(), owner_uuid.copy()) {
+                            shared_remove.push(k.copy())
+                        }
+                    }
+                    for k in shared_remove {
+                        _ = saved.shared_with_me.remove(k.copy())
+                    }
+
+                    // also clean shared_out entries where blocked
+                    var shared_out_remove = List<String>()
+                    for (k, v) in saved.shared_out {
+                        let (found_recipient, recipient_uuid, _cname) = resolve_identity(ctx, g, v.owner.copy())
+                        if found_recipient and is_share_blocked(g, player_uuid_s.copy(), recipient_uuid.copy()) {
+                            shared_out_remove.push(k.copy())
+                        }
+                    }
+                    for k in shared_out_remove {
+                        _ = saved.shared_out.remove(k.copy())
+                    }
+
+                    match g.put(ctx) { ok => {}, err(_e) => {} }
+                },
+                err(_e) => {}
+            }
+        },
+        err(_e) => {}
     }
 
     match saved.put(ctx, player) { ok => {}, err(_e) => {} }

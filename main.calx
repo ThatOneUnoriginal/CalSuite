@@ -3170,3 +3170,74 @@ pub fn on_player_death(ctx: RegionCtx, e: Event) ! AbiError {
 
     match saved.put(ctx, player) { ok => {}, err(_e) => {} }
 }
+
+@test
+fn cooldown_math() {
+    assert(get_cooldown(0, 5000, 1000) == 4000)
+    assert(get_cooldown(1000, 5000, 7000) == -1000)
+    assert(get_cooldown(1000, 5000, 5000) == 1000)
+}
+
+@test
+fn name_normalization() {
+    assert(norm_name(String("PlayerOne")) == "playerone")
+    assert(norm_name(String("abc")) == "abc")
+}
+
+@test
+fn share_key_helpers() {
+    assert(home_share_key(String("Alice"), String("base")) == "Alice:base")
+    assert(home_share_out_key(String("base"), String("Bob")) == "base:Bob")
+    assert(block_key(String("u1"), String("u2")) == "u1:u2")
+}
+
+@test
+fn block_restrictions_logic() {
+    var g = GlobalData {}
+    set_restriction(mut g, String("a"), String("b"), String("teleportrequests"), true)
+    assert(is_tp_blocked(g, String("a"), String("b")))
+    assert(is_tp_blocked(g, String("b"), String("a")))
+    assert(not is_share_blocked(g, String("a"), String("b")))
+
+    set_restriction(mut g, String("a"), String("b"), String("sharerequests"), true)
+    assert(is_share_blocked(g, String("a"), String("b")))
+
+    set_restriction(mut g, String("a"), String("b"), String("teleportrequests"), false)
+    assert(not is_tp_blocked(g, String("a"), String("b")))
+    assert(is_share_blocked(g, String("a"), String("b")))
+}
+
+@test
+fn argument_parsing_and_suggestions() {
+    match BlockAction.parse_arg(String("teleportRequests")) {
+        ok(tp) => assert(tp.text == "teleportrequests"),
+        err(_e) => panic("expected teleportRequests to parse"),
+    }
+
+    match RestrictionAction.parse_arg(String("ALL")) {
+        ok(all) => assert(all.text == "all"),
+        err(_e) => panic("expected ALL to parse"),
+    }
+
+    match TpListFilter.parse_arg(String("in")) {
+        ok(list) => assert(list.text == "in"),
+        err(_e) => panic("expected in to parse"),
+    }
+
+    match SettingsKey.parse_arg(String("whitelist")) {
+        ok(key) => assert(key.text == "whitelist"),
+        err(_e) => panic("expected whitelist to parse"),
+    }
+
+    match SettingsValue.parse_arg(String("shareRequests")) {
+        ok(val) => assert(val.text == "sharerequests"),
+        err(_e) => panic("expected shareRequests to parse"),
+    }
+
+    let sug = SettingsKey.suggest_arg(String("b"))
+    assert(sug.len() == 1)
+    assert(sug[0] == "blacklist")
+
+    let state_sug = BlockStateArg.suggest_arg(String("o"))
+    assert(state_sug.len() == 2)
+}

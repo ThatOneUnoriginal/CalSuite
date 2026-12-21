@@ -2,3 +2,18 @@ id = "calsuite"
 version = "1.0.0"
 api_version = "1.0"
 capabilities = ["commands", "persistence", "world_write", "events"]
+
+[directory]
+summary = "CalSuite adds player homes, teleport requests, home sharing/invites, and request controls (block/allow/deny, whitelist/blacklist) with safety checks and countdowns."
+category = "utility"
+tags = ["homes", "teleport", "sharing", "permissions", "utilities"]
+source = "https://github.com/ThatOneUnoriginal/CalSuite"
+issues = "https://github.com/ThatOneUnoriginal/CalSuite/issues"
+license = "MIT"
+commands = ["/sethome", "/home", "/deletehome", "/listhomes", "/renamehome", "/sharehome", "/unsharehome", "/invitehome", "/homeyes", "/homeno", "/tpuser", "/tphere", "/tpaccept", "/tpdeny", "/block", "/settings"]
+
+[[directory.compatibility]]
+mc_version = "26.4.1"
+protocol = 779
+calcite_version = "0.1.0"
+players = "no_client_install"

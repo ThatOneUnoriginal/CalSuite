@@ -80,7 +80,7 @@ fn send_player_message(ctx: RegionCtx, player: Player, snbt: String) ! Text {
 
 // Plugin Definition, Cooldowns, and Saved Data
 
-@plugin(id: "calsuite", name: "CalSuite", version: "1.0.0")
+@plugin(id: "calsuite", name: "CalSuite", version: "1.1.0")
 pub struct CalSuite {
     saved: Saved
     global_data: GlobalData

@@ -1,4 +1,4 @@
-import calcite.{AbiError, Location, Player, RegionCtx, Uuid, World}
+import calcite.{AbiError, Entity, Location, Player, REGISTRY_DAMAGE_TYPE, REGISTRY_ENTITY_TYPE, RegionCtx, Uuid, World}
 import calcite.attrs.{Owner, command, on, plugin, save, session, task}
 import calcite.experience
 import calcite.kit.{Argument, Event, Place, Source, TaskOn, Text}
@@ -8,6 +8,18 @@ import std.nbt.{Tag, decode_any, encode_any, parse_snbt}
 
 fn get_cooldown(last_run: i64, cooldown: i64, now: i64) -> i64 {
     return cooldown - (now - last_run)
+}
+
+fn mark_combat(ctx: RegionCtx, player: Player) ! AbiError {
+    let now = match ctx.server_now_millis() { ok(n) => n, err(_e) => return }
+    match Saved.of(ctx, player) {
+        ok(saved_val) => {
+            var saved = saved_val
+            saved.last_run.insert(String("combat"), now)
+            match saved.put(ctx, player) { ok => {}, err(_e) => {} }
+        },
+        err(_e) => {}
+    }
 }
 
 fn get_user_dimension(ctx: RegionCtx, location: Location) -> String ! Text {
@@ -106,6 +118,9 @@ pub struct CalSuite {
     on_player_quit: OnPlayerQuit
     on_player_death: OnPlayerDeath
     on_container_open: OnContainerOpen
+    on_entity_damage: OnEntityDamage
+    on_player_attack_entity: OnPlayerAttackEntity
+    on_projectile_hit: OnProjectileHit
 }
 
 pub struct Cooldowns {
@@ -113,12 +128,183 @@ pub struct Cooldowns {
     pub home: i64 = 60_000,
     pub tp: i64 = 60_000,
     pub death: i64 = 360_000,
+    pub combat: i64 = 30_000,
 }
 
 pub struct TeleportCosts {
     pub overworld: i32 = 100,
     pub nether: i32 = 250,
     pub end: i32 = 500,
+}
+
+// -----------------------------------------------------------------------------
+// PvP cooldown mob rules (easy to review/modify)
+// -----------------------------------------------------------------------------
+
+// Attacking these passive mobs does NOT trigger PvP cooldown.
+// For ownership-checked types, only UNOWNED/UNTAMED mobs are exempt.
+fn passive_attack_allowlist() -> List<String> {
+    return [
+        String("minecraft:allay"),
+        String("minecraft:armadillo"),
+        String("minecraft:axolotl"),
+        String("minecraft:bat"),
+        String("minecraft:camel"),
+        String("minecraft:camel_husk"),
+        String("minecraft:cat"), // untamed only (ownership-checked)
+        String("minecraft:chicken"),
+        String("minecraft:cod"),
+        String("minecraft:copper_golem"),
+        String("minecraft:cow"),
+        String("minecraft:donkey"), // untamed only (ownership-checked)
+        String("minecraft:frog"),
+        String("minecraft:glow_squid"),
+        String("minecraft:happy_ghast"),
+        String("minecraft:horse"), // untamed only (ownership-checked)
+        String("minecraft:mooshroom"),
+        String("minecraft:mule"), // untamed only (ownership-checked)
+        String("minecraft:ocelot"),
+        String("minecraft:parrot"), // untamed only (ownership-checked)
+        String("minecraft:pig"),
+        String("minecraft:rabbit"),
+        String("minecraft:salmon"),
+        String("minecraft:sheep"),
+        String("minecraft:skeleton_horse"),
+        String("minecraft:sniffer"),
+        String("minecraft:snow_golem"),
+        String("minecraft:squid"),
+        String("minecraft:strider"),
+        String("minecraft:tadpole"),
+        String("minecraft:tropical_fish"),
+        String("minecraft:turtle"),
+        String("minecraft:villager"),
+        String("minecraft:wandering_trader"),
+        String("minecraft:zombie_horse"),
+    ]
+}
+
+// These allowlisted types require ownership/tame check.
+// Untamed/unowned => no PvP cooldown. Owned/tamed => PvP cooldown applies.
+// NOTE: Wolves are intentionally NOT here (attacking wolves always triggers cooldown).
+fn ownership_checked_passive_allowlist() -> List<String> {
+    return [
+        String("minecraft:cat"),
+        String("minecraft:donkey"),
+        String("minecraft:horse"),
+        String("minecraft:mule"),
+        String("minecraft:parrot"),
+    ]
+}
+
+// Passive mobs whose attacks/damage to players do NOT trigger PvP cooldown.
+fn passive_damage_exceptions() -> List<String> {
+    return [
+        String("minecraft:goat"),
+        String("minecraft:pufferfish"),
+    ]
+}
+
+fn event_entity_raw(e: Event, name: str) -> Entity? {
+    let ent = e.entity(name)
+    if let v = ent { return some(v) }
+    let raw_u64: u64? = e.get(name)
+    if let r = raw_u64 { return some(Entity { raw: r }) }
+    let raw_i64: i64? = e.get(name)
+    if let r = raw_i64 { return some(Entity { raw: u64.wrap(r) }) }
+    return none
+}
+
+fn entity_type_is(ctx: RegionCtx, entity: Entity, type_name: String) -> bool {
+    let snap = match ctx.entity_snapshot(entity) { ok(s) => s, err(_e) => return false }
+    let resolved = match ctx.id_resolve(REGISTRY_ENTITY_TYPE, type_name) { ok(r) => r, err(_e) => return false }
+    return snap.kind == resolved.raw
+}
+
+fn uuid_from_int_array(arr: List<i32>) -> Uuid? {
+    if arr.len() != 4 { return none }
+    let a = u64(u32.wrap(arr[0]))
+    let b = u64(u32.wrap(arr[1]))
+    let c = u64(u32.wrap(arr[2]))
+    let d = u64(u32.wrap(arr[3]))
+    let most = (a << 32) | b
+    let least = (c << 32) | d
+    if most == 0 and least == 0 { return none }
+    return some(Uuid { most: most, least: least })
+}
+
+fn nbt_has_valid_owner(m: LinkedMap<String, Tag>) -> bool {
+    for name in [String("Owner"), String("owner"), String("OwnerUUID"), String("owner_uuid")] {
+        if let Tag.IntArray(arr) = m.find(name.copy()) {
+            let u = uuid_from_int_array(arr.copy())
+            if let _v = u { return true }
+        }
+        if let Tag.String(sv) = m.find(name.copy()) {
+            if sv != "" and sv != "00000000-0000-0000-0000-000000000000" { return true }
+        }
+    }
+    return false
+}
+
+fn projectile_owner_uuid(ctx: RegionCtx, projectile: Entity) -> Uuid? {
+    let bytes = match ctx.entity_nbt_read(projectile) { ok(b) => b, err(_e) => return none }
+    var at: usize = 0
+    let Tag.Compound(m) = match decode_any(bytes, mut at) {
+        ok(tag) => tag,
+        err(_e) => return none
+    } else return none
+    for name in [String("Owner"), String("owner"), String("OwnerUUID"), String("owner_uuid")] {
+        if let Tag.IntArray(arr) = m.find(name.copy()) {
+            let u = uuid_from_int_array(arr.copy())
+            if let v = u { return some(v) }
+        }
+    }
+    return none
+}
+
+fn should_apply_attack_pvp_cooldown(ctx: RegionCtx, target: Entity) -> bool {
+    // If not in passive allowlist => cooldown applies.
+    var allowlisted = false
+    for name in passive_attack_allowlist() {
+        if not allowlisted and entity_type_is(ctx, target, name.copy()) { allowlisted = true }
+    }
+    if not allowlisted { return true }
+
+    // Ownership-checked allowlisted types: only exempt when unowned/untamed.
+    var ownership_checked = false
+    for name in ownership_checked_passive_allowlist() {
+        if not ownership_checked and entity_type_is(ctx, target, name.copy()) { ownership_checked = true }
+    }
+    if not ownership_checked { return false }
+
+    let bytes = match ctx.entity_nbt_read(target) { ok(b) => b, err(_e) => return true }
+    var at: usize = 0
+    let Tag.Compound(m) = match decode_any(bytes, mut at) {
+        ok(tag) => tag,
+        err(_e) => return true
+    } else return true
+    return nbt_has_valid_owner(m)
+}
+
+fn damage_source_is(ctx: RegionCtx, source_raw: u64, type_name: String) -> bool {
+    let resolved = match ctx.id_resolve(REGISTRY_DAMAGE_TYPE, type_name) { ok(r) => r, err(_e) => return false }
+    return source_raw == resolved.raw
+}
+
+fn is_explosion_damage(ctx: RegionCtx, source_raw: u64) -> bool {
+    if damage_source_is(ctx, source_raw, String("minecraft:explosion")) { return true }
+    if damage_source_is(ctx, source_raw, String("minecraft:player_explosion")) { return true }
+    if damage_source_is(ctx, source_raw, String("minecraft:fireworks")) { return true }
+    if damage_source_is(ctx, source_raw, String("minecraft:bad_respawn_point")) { return true }
+    return false
+}
+
+fn should_apply_attacker_pvp_cooldown(ctx: RegionCtx, attacker: Entity) -> bool {
+    var is_exception = false
+    for name in passive_damage_exceptions() {
+        if not is_exception and entity_type_is(ctx, attacker, name.copy()) { is_exception = true }
+    }
+    if is_exception { return false }
+    return true
 }
 
 @save
@@ -246,6 +432,12 @@ pub fn sethome(ctx: RegionCtx, src: Source, name: String = "home", mode: String 
         fail Text.parse("<red>You cannot use this command right now because you recently died. Wait {death_timer / 1000}s.")
     }
 
+    let combat_last: i64 = saved.last_run.get("combat") ?? 0
+    let combat_timer = get_cooldown(combat_last, Cooldowns {}.combat, now)
+    if combat_timer > 0 {
+        fail Text.parse("<red>You cannot use this command right now because you were recently in combat. Wait {combat_timer / 1000}s.")
+    }
+
     let location = try get_player_location(ctx, player)
     let world = try get_user_dimension(ctx, location)
 
@@ -289,6 +481,12 @@ pub fn home(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! Text {
     let death_timer = get_cooldown(death_last, Cooldowns {}.death, now)
     if death_timer > 0 {
         fail Text.parse("<red>You cannot use this command right now because you recently died. Wait {death_timer / 1000}s.")
+    }
+
+    let combat_last: i64 = saved.last_run.get("combat") ?? 0
+    let combat_timer = get_cooldown(combat_last, Cooldowns {}.combat, now)
+    if combat_timer > 0 {
+        fail Text.parse("<red>You cannot use this command right now because you were recently in combat. Wait {combat_timer / 1000}s.")
     }
 
     var home_location = Place { world: String(""), x: 0.0, y: 0.0, z: 0.0, yaw: 0.0, pitch: 0.0 }
@@ -1092,6 +1290,12 @@ fn send_tp_request(ctx: RegionCtx, src: Source, target: Player, mode: String, ki
         fail Text.parse("<red>You cannot send teleport requests right now because you recently died. Wait {death_timer / 1000}s.")
     }
 
+    let combat_last: i64 = saved.last_run.get("combat") ?? 0
+    let combat_timer = get_cooldown(combat_last, Cooldowns {}.combat, now)
+    if combat_timer > 0 {
+        fail Text.parse("<red>You cannot send teleport requests right now because you were recently in combat. Wait {combat_timer / 1000}s.")
+    }
+
     let player_name = try ctx.player_name(player)
     let target_player = target
     if target_player == player {
@@ -1143,6 +1347,12 @@ fn send_tp_request(ctx: RegionCtx, src: Source, target: Player, mode: String, ki
     let target_death_timer = get_cooldown(target_death_last, Cooldowns {}.death, now)
     if target_death_timer > 0 {
         fail Text.parse("<red>{target_name} cannot receive teleport requests right now because they recently died. Wait {target_death_timer / 1000}s.")
+    }
+
+    let target_combat_last: i64 = target_saved.last_run.get("combat") ?? 0
+    let target_combat_timer = get_cooldown(target_combat_last, Cooldowns {}.combat, now)
+    if target_combat_timer > 0 {
+        fail Text.parse("<red>{target_name} cannot receive teleport requests right now because they were recently in combat. Wait {target_combat_timer / 1000}s.")
     }
 
 
@@ -1240,11 +1450,24 @@ pub fn tpaccept(ctx: RegionCtx, src: Source, requester: Player) -> Text ! Text {
         fail Text.parse("<red>You cannot accept teleport requests right now because you recently died. Wait {accepter_death_timer / 1000}s.")
     }
 
+    let accepter_combat_last: i64 = saved.last_run.get("combat") ?? 0
+    let accepter_combat_timer = get_cooldown(accepter_combat_last, Cooldowns {}.combat, now)
+    if accepter_combat_timer > 0 {
+        fail Text.parse("<red>You cannot accept teleport requests right now because you were recently in combat. Wait {accepter_combat_timer / 1000}s.")
+    }
+
     let requester_death_last: i64 = requester_saved.last_death.get("death") ?? 0
     let requester_death_timer = get_cooldown(requester_death_last, Cooldowns {}.death, now)
     if requester_death_timer > 0 {
         try send_player_message(ctx, requester_player, "\{text:\"Your teleport request to {player_name} could not be accepted because you recently died ({requester_death_timer / 1000}s cooldown).\",color:\"red\"\}")
         fail Text.parse("<red>You cannot accept {requester_name}'s teleport request because they recently died ({requester_death_timer / 1000}s cooldown).")
+    }
+
+    let requester_combat_last: i64 = requester_saved.last_run.get("combat") ?? 0
+    let requester_combat_timer = get_cooldown(requester_combat_last, Cooldowns {}.combat, now)
+    if requester_combat_timer > 0 {
+        try send_player_message(ctx, requester_player, "\{text:\"Your teleport request to {player_name} could not be accepted because you were recently in combat ({requester_combat_timer / 1000}s cooldown).\",color:\"red\"\}")
+        fail Text.parse("<red>You cannot accept {requester_name}'s teleport request because they were recently in combat ({requester_combat_timer / 1000}s cooldown).")
     }
 
     let player_location = try get_player_location(ctx, player)
@@ -2216,6 +2439,18 @@ pub fn tpconfirm(ctx: RegionCtx, src: Source) -> Text ! Text {
         fail Text.parse("<red>This command can only be run by a player.")
     }
     let player_name = try ctx.player_name(player)
+    let now: i64 = try ctx.server_now_millis()
+    let saved = try Saved.of(ctx, player)
+    let death_last: i64 = saved.last_death.get("death") ?? 0
+    let death_timer = get_cooldown(death_last, Cooldowns {}.death, now)
+    if death_timer > 0 {
+        fail Text.parse("<red>You cannot use this command right now because you recently died. Wait {death_timer / 1000}s.")
+    }
+    let combat_last: i64 = saved.last_run.get("combat") ?? 0
+    let combat_timer = get_cooldown(combat_last, Cooldowns {}.combat, now)
+    if combat_timer > 0 {
+        fail Text.parse("<red>You cannot use this command right now because you were recently in combat. Wait {combat_timer / 1000}s.")
+    }
 
     let confirm = try PendingCrossDimension.of(ctx, player)
     if not confirm.active {
@@ -3112,6 +3347,141 @@ pub fn on_player_quit(ctx: RegionCtx, e: Event) ! AbiError {
 }
 
 
+
+fn cancel_combat_teleport(ctx: RegionCtx, player: Player, self_reason: String) ! AbiError {
+    let player_name = match ctx.player_name(player) { ok(n) => n, err(_e) => return }
+    let player_uuid = match ctx.player_uuid(player) { ok(u) => uuid_to_string(u), err(_e) => return }
+    var cancelled_any = false
+
+    // Cancel active countdown/confirmation.
+    match PendingTeleport.of(ctx, player) {
+        ok(pending_val) => {
+            if pending_val.active {
+                if pending_val.role == "destination" and pending_val.kind == "tp" {
+                    let mover_name = pending_val.other_name.copy()
+                    var dest_pending = pending_val
+                    dest_pending.seq = dest_pending.seq + 1
+                    dest_pending.active = false
+                    dest_pending.role = String("")
+                    match dest_pending.put(ctx, player) { ok => {}, err(_e) => {} }
+
+                    match ctx.player_by_name(mover_name.copy()) {
+                        ok(mover_player) => {
+                            match PendingTeleport.of(ctx, mover_player) {
+                                ok(mover_pending_val) => {
+                                    var mover_pending = mover_pending_val
+                                    if mover_pending.active and mover_pending.role == "moving" and mover_pending.kind == "tp" and mover_pending.other_name == player_name {
+                                        mover_pending.seq = mover_pending.seq + 1
+                                        mover_pending.active = false
+                                        mover_pending.role = String("")
+                                        match mover_pending.put(ctx, mover_player) { ok => {}, err(_e) => {} }
+                                        match send_player_message(ctx, mover_player, "\{text:\"The player could not be teleported.\",color:\"red\"\}") { ok => {}, err(_e) => {} }
+                                    }
+                                },
+                                err(_e) => {}
+                            }
+                        },
+                        err(_e) => {}
+                    }
+                    match send_player_message(ctx, player, self_reason.copy()) { ok => {}, err(_e) => {} }
+                    cancelled_any = true
+                } else {
+                    var pending = pending_val
+                    pending.seq = pending.seq + 1
+                    pending.active = false
+                    let kind = pending.kind.copy()
+                    let other_name = pending.other_name.copy()
+                    let role = pending.role.copy()
+                    pending.role = String("")
+                    match pending.put(ctx, player) { ok => {}, err(_e) => {} }
+                    match PendingCrossDimension.of(ctx, player) {
+                        ok(cv) => { var c = cv; if c.active { c.active = false; match c.put(ctx, player) { ok => {}, err(_e) => {} } } },
+                        err(_e) => {}
+                    }
+                    match send_player_message(ctx, player, self_reason.copy()) { ok => {}, err(_e) => {} }
+                    cancelled_any = true
+                    if kind == "tp" and role == "moving" and other_name != "" {
+                        match ctx.player_by_name(other_name.copy()) {
+                            ok(other_player) => {
+                                match PendingTeleport.of(ctx, other_player) {
+                                    ok(other_pending_val) => {
+                                        var other_pending = other_pending_val
+                                        if other_pending.active and other_pending.role == "destination" and other_pending.other_name == player_name {
+                                            other_pending.seq = other_pending.seq + 1
+                                            other_pending.active = false
+                                            other_pending.role = String("")
+                                            match other_pending.put(ctx, other_player) { ok => {}, err(_e) => {} }
+                                        }
+                                    },
+                                    err(_e) => {}
+                                }
+                                match send_player_message(ctx, other_player, "\{text:\"The player could not be teleported.\",color:\"red\"\}") { ok => {}, err(_e) => {} }
+                            },
+                            err(_e) => {}
+                        }
+                    }
+                }
+            }
+        },
+        err(_e) => {}
+    }
+
+    // Also clear pending cross-dimension confirmation (if no countdown was active).
+    if not cancelled_any {
+        match PendingCrossDimension.of(ctx, player) {
+            ok(cv) => {
+                var c = cv
+                if c.active {
+                    c.active = false
+                    match c.put(ctx, player) { ok => {}, err(_e) => {} }
+                    match send_player_message(ctx, player, self_reason.copy()) { ok => {}, err(_e) => {} }
+                    cancelled_any = true
+                }
+            },
+            err(_e) => {}
+        }
+    }
+
+    // Cancel pending TP requests (command requests/countdowns context).
+    var g = match GlobalData.of(ctx) { ok(v) => v, err(_e) => return }
+    cache_player_identity(mut g, player_name.copy(), player_uuid.copy())
+
+    match tp_outgoing_for(g, player_uuid.copy()) {
+        some(out) => {
+            let target_uuid = out.to_uuid.copy()
+            let target_name = display_name_for_uuid(g, target_uuid.copy(), out.to_name.copy())
+            clear_tp_request(mut g, player_uuid.copy(), target_uuid.copy())
+            match ctx.player_by_name(target_name.copy()) {
+                ok(target_player) => { match send_player_message(ctx, target_player, "\{text:\"The player could not be teleported.\",color:\"red\"\}") { ok => {}, err(_e) => {} } },
+                err(_e) => {}
+            }
+            if not cancelled_any { match send_player_message(ctx, player, self_reason.copy()) { ok => {}, err(_e) => {} }; cancelled_any = true }
+        },
+        none => {}
+    }
+
+    var tp_in_keys = List<String>()
+    for (key, _req) in g.tp_incoming {
+        let prefix = "{player_uuid}\n"
+        if key.starts_with(prefix.copy()) { tp_in_keys.push(key.copy()) }
+    }
+    for key in tp_in_keys {
+        if g.tp_incoming.contains(key.copy()) {
+            let req = g.tp_incoming[key].copy()
+            let requester_uuid = req.to_uuid.copy()
+            let requester_name = display_name_for_uuid(g, requester_uuid.copy(), req.to_name.copy())
+            clear_tp_request(mut g, requester_uuid.copy(), player_uuid.copy())
+            match ctx.player_by_name(requester_name.copy()) {
+                ok(requester_player) => { match send_player_message(ctx, requester_player, "\{text:\"The player could not be teleported.\",color:\"red\"\}") { ok => {}, err(_e) => {} } },
+                err(_e) => {}
+            }
+            if not cancelled_any { match send_player_message(ctx, player, self_reason.copy()) { ok => {}, err(_e) => {} }; cancelled_any = true }
+        }
+    }
+
+    match g.put(ctx) { ok => {}, err(_e) => {} }
+    _ = cancelled_any
+}
 @on("container_open")
 pub fn on_container_open(ctx: RegionCtx, e: Event) ! AbiError {
     let player = e.player("player") else { return }
@@ -3194,6 +3564,62 @@ pub fn on_container_open(ctx: RegionCtx, e: Event) ! AbiError {
         }
     }
 }
+@on("entity_damage")
+pub fn on_entity_damage(ctx: RegionCtx, e: Event) ! AbiError {
+    let player = e.player("player") else { return }
+
+    let attacker = event_entity_raw(e, "attacker")
+    if let att = attacker {
+        // Entity-caused damage: always cancel teleport; cooldown unless attacker is goat/pufferfish.
+        if should_apply_attacker_pvp_cooldown(ctx, att) {
+            try mark_combat(ctx, player)
+        }
+        try cancel_combat_teleport(ctx, player, String("\{text:\"Teleport cancelled: you took damage.\",color:\"red\"\}"))
+        return
+    }
+
+    // No identifiable attacker: distinguish explosion vs ordinary environmental damage.
+    let source_raw: u64? = e.get("source")
+    if let src = source_raw {
+        if is_explosion_damage(ctx, src) {
+            try mark_combat(ctx, player)
+            try cancel_combat_teleport(ctx, player, String("\{text:\"Teleport cancelled: you took damage.\",color:\"red\"\}"))
+        }
+        // Ordinary environmental damage: no combat cooldown, no teleport cancellation.
+        return
+    }
+
+    // Unknown damage source: do not apply cooldown and do not cancel teleport.
+}
+
+@on("player_attack_entity")
+pub fn on_player_attack_entity(ctx: RegionCtx, e: Event) ! AbiError {
+    let player = e.player("player") else { return }
+    let target = match event_entity_raw(e, "entity") { some(ent) => ent, none => return }
+    // Passive-mob allowlists/exceptions affect PvP cooldown only; teleport cancellation always applies.
+    if should_apply_attack_pvp_cooldown(ctx, target) {
+        try mark_combat(ctx, player)
+    }
+    try cancel_combat_teleport(ctx, player, String("\{text:\"Teleport cancelled: you attacked an entity.\",color:\"red\"\}"))
+}
+
+@on("projectile_hit")
+pub fn on_projectile_hit(ctx: RegionCtx, e: Event) ! AbiError {
+    // Only cancel when the projectile hits an entity (not a block).
+    let hit_entity = match event_entity_raw(e, "entity") { some(ent) => ent, none => return }
+    let projectile = match event_entity_raw(e, "projectile") { some(ent) => ent, none => return }
+
+    // projectile_hit event has no shooter field; resolve owner from projectile NBT.
+    let owner_uuid = match projectile_owner_uuid(ctx, projectile) { some(u) => u, none => return }
+    let player = match ctx.player_by_uuid(owner_uuid) { ok(p) => p, err(_e) => return }
+
+    // Passive-mob allowlists/exceptions affect PvP cooldown only; teleport cancellation always applies.
+    if should_apply_attack_pvp_cooldown(ctx, hit_entity) {
+        try mark_combat(ctx, player)
+    }
+    try cancel_combat_teleport(ctx, player, String("\{text:\"Teleport cancelled: you hit an entity with a projectile.\",color:\"red\"\}"))
+}
+
 @on("player_death")
 pub fn on_player_death(ctx: RegionCtx, e: Event) ! AbiError {
     let player = e.player("player") else { return }

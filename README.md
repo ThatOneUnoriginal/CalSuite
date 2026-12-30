@@ -11,7 +11,9 @@ CalSuite is a lightweight Calcite plugin for Minecraft servers that adds player 
 - **Home sharing**: share homes permanently (with recipient acceptance), send one-time home invites, and manage/cancel sharing relationships.
 - **Teleport requests**: send `/tpu` or `/tph` requests with accept/deny/cancel/list flows and timeout handling.
 - **Request controls**: per-player block rules, whitelist/blacklist request modes, and per-player allow/deny lists.
-- **Safety checks**: same-dimension teleports, destination safety checks, combat/death restrictions, and 5-second teleport countdowns.
+- **Cross-dimension teleports**: cross-dimension home/TP teleports are supported with XP-cost confirmation (`/tpconfirm` / `/tpdecline`).
+- **Safety checks**: destination safety checks, combat/death cooldown restrictions, and 5-second teleport countdowns.
+- **Teleport cancellation:** pending teleports are cancelled on container open or combat-related events (with appropriate notifications).
 
 ## Commands
 
@@ -35,6 +37,8 @@ CalSuite is a lightweight Calcite plugin for Minecraft servers that adds player 
 | `/tpdeny` | `/tpno` | Deny a pending teleport request. | `requester` *(required)* |
 | `/tpcancel` | `/tpcan` | Cancel your outgoing teleport request. | *(none)* |
 | `/tplist` | `/tpl` | List pending teleport requests. | `filter` *(optional: `in` \| `out` \| `all`, default: `all`)* |
+| `/tpconfirm` | *(none)* | Confirm a pending cross-dimension teleport cost prompt and start the teleport countdown. | *(none)* |
+| `/tpdecline` | *(none)* | Decline/cancel a pending cross-dimension teleport cost prompt. | *(none)* |
 | `/block` | *(none)* | Add/remove/list block restrictions for a player (mutual). | `user` *(required)*, `action` *(required: `teleportRequests` \| `shareRequests` \| `all` \| `list`)*, `state` *(optional: `on` \| `off`, default: `on`)* |
 | `/unblock` | *(none)* | Remove block restrictions for a player. | `user` *(required)*, `action` *(required: `teleportRequests` \| `shareRequests` \| `all` \| `list`)* |
 | `/allow` | *(none)* | Approve a player for whitelist-mode incoming requests (one-way). | `user` *(required)*, `action` *(required: `teleportRequests` \| `shareRequests` \| `all`)* |
@@ -54,7 +58,9 @@ CalSuite is a lightweight Calcite plugin for Minecraft servers that adds player 
 
 - **Home limit:** players can store up to 5 homes.
 - **Teleport countdown:** home teleports and accepted teleport requests use a 5-second countdown.
-- **Teleport/home restrictions:** teleport actions are blocked in unsafe situations (for example combat, recent death cooldown, movement/falling, swimming, lava/crawling/suffocation risks) and cross-dimension teleports are not supported.
+- **Cooldowns:** normal teleport/home command cooldowns apply (60s). Death applies a 6-minute restriction. Combat applies a 30-second cooldown (refreshed on qualifying combat actions).
+- **Cross-dimension teleports:** supported for homes and teleport requests. If the destination is in another dimension, the player being teleported must have visited that dimension (Nether: `minecraft:story/enter_the_nether`, End: `minecraft:story/enter_the_end`; Overworld is always allowed) and have enough XP points (Overworld: 100, Nether: 250, End: 500). The player is prompted to confirm with `/tpconfirm` or decline with `/tpdecline`; XP is deducted only after a successful teleport.
+- **Teleport cancellation:** pending teleports are cancelled if the moving/destination participant opens a container or is involved in combat-related damage/attack events. The triggering player gets a specific reason; the other participant gets a generic message. Teleport cooldown is not applied when a teleport is cancelled this way.
 - **Request expiry:** pending teleport and home share/invite requests expire after 60 seconds.
 - **Blocks:** block restrictions are mutual and apply to both sending and accepting requests.
 - **Whitelist/blacklist:** request mode is evaluated per category (`teleportRequests`, `shareRequests`). In whitelist mode, only players approved with `/allow` can send requests to you. Explicit blocks take precedence.
@@ -95,7 +101,7 @@ path/to/calcite --pack-plugin package
 This creates `package.calcite` next to the `package/` directory. You can rename it, for example:
 
 ```bash
-mv package.calcite calsuite-v0.1.0.calcite
+mv package.calcite calsuite-v1.1.0.calcite
 ```
 
 > Use the native library path that matches the target server platform (examples: `native/linux-x64.so`, `native/linux-arm64.so`, `native/windows-x64.dll`, `native/macos-arm64.dylib`).
@@ -126,7 +132,6 @@ calx build --plugin main.calx -o /tmp/calsuite_test.so
 
 ## Known limitations / roadmap
 
-- Cross-dimension teleports are not supported yet.
-- Some safety checks and planned PVP controls are not implemented yet.
+- Some safety checks and planned PVP controls may still need expansion.
 - Offline-player handling is limited by the available Calcite player/save APIs (some cleanup is deferred until the player rejoins or interacts again).
 - Command argument autocomplete is static where supported by the current Calcite SDK (dynamic suggestions such as home names are not available).

@@ -1,5 +1,6 @@
-import calcite.{AbiError, Location, Player, RegionCtx, Uuid, World}
+import calcite.{AbiError, Entity, Location, Player, REGISTRY_DAMAGE_TYPE, REGISTRY_ENTITY_TYPE, RegionCtx, Uuid, World}
 import calcite.attrs.{Owner, command, on, plugin, save, session, task}
+import calcite.experience
 import calcite.kit.{Argument, Event, Place, Source, TaskOn, Text}
 import std.nbt.{Tag, decode_any, encode_any, parse_snbt}
 
@@ -9,8 +10,62 @@ fn get_cooldown(last_run: i64, cooldown: i64, now: i64) -> i64 {
     return cooldown - (now - last_run)
 }
 
+fn mark_combat(ctx: RegionCtx, player: Player) ! AbiError {
+    let now = match ctx.server_now_millis() { ok(n) => n, err(_e) => return }
+    match Saved.of(ctx, player) {
+        ok(saved_val) => {
+            var saved = saved_val
+            saved.last_run.insert(String("combat"), now)
+            match saved.put(ctx, player) { ok => {}, err(_e) => {} }
+        },
+        err(_e) => {}
+    }
+}
+
 fn get_user_dimension(ctx: RegionCtx, location: Location) -> String ! Text {
     return try ctx.world_name(World { raw: location.world })
+}
+
+fn dimension_cost(world_name: String) -> i32 {
+    let costs = TeleportCosts {}
+    if world_name == "minecraft:the_nether" { return costs.nether }
+    if world_name == "minecraft:the_end" { return costs.end }
+    return costs.overworld
+}
+
+fn dimension_advancement(world_name: String) -> String {
+    if world_name == "minecraft:the_nether" { return String("minecraft:story/enter_the_nether") }
+    if world_name == "minecraft:the_end" { return String("minecraft:story/enter_the_end") }
+    return String("")
+}
+
+fn dimension_label(world_name: String) -> String {
+    if world_name == "minecraft:the_nether" { return String("the Nether") }
+    if world_name == "minecraft:the_end" { return String("the End") }
+    return String("the Overworld")
+}
+
+fn cross_dimension_cost(ctx: RegionCtx, player: Player, from_world: String, to_world: String) -> i32 ! Text {
+    if from_world == to_world { return 0 }
+    let adv = dimension_advancement(to_world.copy())
+    if adv != "" {
+        let has = match ctx.player_advancement_done(player, adv.copy()) {
+            ok(v) => v,
+            err(_e) => false
+        }
+        if not has {
+            fail Text.parse("<red>You cannot teleport to {dimension_label(to_world.copy())} because you have not visited it yet (missing advancement {adv}).")
+        }
+    }
+    let cost = dimension_cost(to_world.copy())
+    let xp = match ctx.player_experience(player) {
+        ok(v) => v,
+        err(_e) => fail Text.parse("<red>Could not check your experience points.")
+    }
+    if experience.spendable(xp) < i64(cost) {
+        fail Text.parse("<red>You need {cost} experience points to teleport to {dimension_label(to_world)}. You currently have {xp.total}.")
+    }
+    return cost
 }
 
 fn get_player_location(ctx: RegionCtx, player: Player) -> Location ! Text {
@@ -25,7 +80,7 @@ fn send_player_message(ctx: RegionCtx, player: Player, snbt: String) ! Text {
 
 // Plugin Definition, Cooldowns, and Saved Data
 
-@plugin(id: "calsuite", name: "CalSuite", version: "1.0.0")
+@plugin(id: "calsuite", name: "CalSuite", version: "1.1.0")
 pub struct CalSuite {
     saved: Saved
     global_data: GlobalData
@@ -48,6 +103,8 @@ pub struct CalSuite {
     tpdeny: Tpdeny
     tpcancel: Tpcancel
     tplist: Tplist
+    tpconfirm: Tpconfirm
+    tpdecline: Tpdecline
     settings: Settings
     block: Block
     unblock: Unblock
@@ -56,9 +113,14 @@ pub struct CalSuite {
     tp_timeout: TpTimeout
     home_timeout: HomeTimeout
     tp_countdown: TpCountdown
+    home_confirm_countdown: HomeConfirmCountdown
     on_player_join: OnPlayerJoin
     on_player_quit: OnPlayerQuit
     on_player_death: OnPlayerDeath
+    on_container_open: OnContainerOpen
+    on_entity_damage: OnEntityDamage
+    on_player_attack_entity: OnPlayerAttackEntity
+    on_projectile_hit: OnProjectileHit
 }
 
 pub struct Cooldowns {
@@ -66,6 +128,183 @@ pub struct Cooldowns {
     pub home: i64 = 60_000,
     pub tp: i64 = 60_000,
     pub death: i64 = 360_000,
+    pub combat: i64 = 30_000,
+}
+
+pub struct TeleportCosts {
+    pub overworld: i32 = 100,
+    pub nether: i32 = 250,
+    pub end: i32 = 500,
+}
+
+// -----------------------------------------------------------------------------
+// PvP cooldown mob rules (easy to review/modify)
+// -----------------------------------------------------------------------------
+
+// Attacking these passive mobs does NOT trigger PvP cooldown.
+// For ownership-checked types, only UNOWNED/UNTAMED mobs are exempt.
+fn passive_attack_allowlist() -> List<String> {
+    return [
+        String("minecraft:allay"),
+        String("minecraft:armadillo"),
+        String("minecraft:axolotl"),
+        String("minecraft:bat"),
+        String("minecraft:camel"),
+        String("minecraft:camel_husk"),
+        String("minecraft:cat"), // untamed only (ownership-checked)
+        String("minecraft:chicken"),
+        String("minecraft:cod"),
+        String("minecraft:copper_golem"),
+        String("minecraft:cow"),
+        String("minecraft:donkey"), // untamed only (ownership-checked)
+        String("minecraft:frog"),
+        String("minecraft:glow_squid"),
+        String("minecraft:happy_ghast"),
+        String("minecraft:horse"), // untamed only (ownership-checked)
+        String("minecraft:mooshroom"),
+        String("minecraft:mule"), // untamed only (ownership-checked)
+        String("minecraft:ocelot"),
+        String("minecraft:parrot"), // untamed only (ownership-checked)
+        String("minecraft:pig"),
+        String("minecraft:rabbit"),
+        String("minecraft:salmon"),
+        String("minecraft:sheep"),
+        String("minecraft:skeleton_horse"),
+        String("minecraft:sniffer"),
+        String("minecraft:snow_golem"),
+        String("minecraft:squid"),
+        String("minecraft:strider"),
+        String("minecraft:tadpole"),
+        String("minecraft:tropical_fish"),
+        String("minecraft:turtle"),
+        String("minecraft:villager"),
+        String("minecraft:wandering_trader"),
+        String("minecraft:zombie_horse"),
+    ]
+}
+
+// These allowlisted types require ownership/tame check.
+// Untamed/unowned => no PvP cooldown. Owned/tamed => PvP cooldown applies.
+// NOTE: Wolves are intentionally NOT here (attacking wolves always triggers cooldown).
+fn ownership_checked_passive_allowlist() -> List<String> {
+    return [
+        String("minecraft:cat"),
+        String("minecraft:donkey"),
+        String("minecraft:horse"),
+        String("minecraft:mule"),
+        String("minecraft:parrot"),
+    ]
+}
+
+// Passive mobs whose attacks/damage to players do NOT trigger PvP cooldown.
+fn passive_damage_exceptions() -> List<String> {
+    return [
+        String("minecraft:goat"),
+        String("minecraft:pufferfish"),
+    ]
+}
+
+fn event_entity_raw(e: Event, name: str) -> Entity? {
+    let ent = e.entity(name)
+    if let v = ent { return some(v) }
+    let raw_u64: u64? = e.get(name)
+    if let r = raw_u64 { return some(Entity { raw: r }) }
+    let raw_i64: i64? = e.get(name)
+    if let r = raw_i64 { return some(Entity { raw: u64.wrap(r) }) }
+    return none
+}
+
+fn entity_type_is(ctx: RegionCtx, entity: Entity, type_name: String) -> bool {
+    let snap = match ctx.entity_snapshot(entity) { ok(s) => s, err(_e) => return false }
+    let resolved = match ctx.id_resolve(REGISTRY_ENTITY_TYPE, type_name) { ok(r) => r, err(_e) => return false }
+    return snap.kind == resolved.raw
+}
+
+fn uuid_from_int_array(arr: List<i32>) -> Uuid? {
+    if arr.len() != 4 { return none }
+    let a = u64(u32.wrap(arr[0]))
+    let b = u64(u32.wrap(arr[1]))
+    let c = u64(u32.wrap(arr[2]))
+    let d = u64(u32.wrap(arr[3]))
+    let most = (a << 32) | b
+    let least = (c << 32) | d
+    if most == 0 and least == 0 { return none }
+    return some(Uuid { most: most, least: least })
+}
+
+fn nbt_has_valid_owner(m: LinkedMap<String, Tag>) -> bool {
+    for name in [String("Owner"), String("owner"), String("OwnerUUID"), String("owner_uuid")] {
+        if let Tag.IntArray(arr) = m.find(name.copy()) {
+            let u = uuid_from_int_array(arr.copy())
+            if let _v = u { return true }
+        }
+        if let Tag.String(sv) = m.find(name.copy()) {
+            if sv != "" and sv != "00000000-0000-0000-0000-000000000000" { return true }
+        }
+    }
+    return false
+}
+
+fn projectile_owner_uuid(ctx: RegionCtx, projectile: Entity) -> Uuid? {
+    let bytes = match ctx.entity_nbt_read(projectile) { ok(b) => b, err(_e) => return none }
+    var at: usize = 0
+    let Tag.Compound(m) = match decode_any(bytes, mut at) {
+        ok(tag) => tag,
+        err(_e) => return none
+    } else return none
+    for name in [String("Owner"), String("owner"), String("OwnerUUID"), String("owner_uuid")] {
+        if let Tag.IntArray(arr) = m.find(name.copy()) {
+            let u = uuid_from_int_array(arr.copy())
+            if let v = u { return some(v) }
+        }
+    }
+    return none
+}
+
+fn should_apply_attack_pvp_cooldown(ctx: RegionCtx, target: Entity) -> bool {
+    // If not in passive allowlist => cooldown applies.
+    var allowlisted = false
+    for name in passive_attack_allowlist() {
+        if not allowlisted and entity_type_is(ctx, target, name.copy()) { allowlisted = true }
+    }
+    if not allowlisted { return true }
+
+    // Ownership-checked allowlisted types: only exempt when unowned/untamed.
+    var ownership_checked = false
+    for name in ownership_checked_passive_allowlist() {
+        if not ownership_checked and entity_type_is(ctx, target, name.copy()) { ownership_checked = true }
+    }
+    if not ownership_checked { return false }
+
+    let bytes = match ctx.entity_nbt_read(target) { ok(b) => b, err(_e) => return true }
+    var at: usize = 0
+    let Tag.Compound(m) = match decode_any(bytes, mut at) {
+        ok(tag) => tag,
+        err(_e) => return true
+    } else return true
+    return nbt_has_valid_owner(m)
+}
+
+fn damage_source_is(ctx: RegionCtx, source_raw: u64, type_name: String) -> bool {
+    let resolved = match ctx.id_resolve(REGISTRY_DAMAGE_TYPE, type_name) { ok(r) => r, err(_e) => return false }
+    return source_raw == resolved.raw
+}
+
+fn is_explosion_damage(ctx: RegionCtx, source_raw: u64) -> bool {
+    if damage_source_is(ctx, source_raw, String("minecraft:explosion")) { return true }
+    if damage_source_is(ctx, source_raw, String("minecraft:player_explosion")) { return true }
+    if damage_source_is(ctx, source_raw, String("minecraft:fireworks")) { return true }
+    if damage_source_is(ctx, source_raw, String("minecraft:bad_respawn_point")) { return true }
+    return false
+}
+
+fn should_apply_attacker_pvp_cooldown(ctx: RegionCtx, attacker: Entity) -> bool {
+    var is_exception = false
+    for name in passive_damage_exceptions() {
+        if not is_exception and entity_type_is(ctx, attacker, name.copy()) { is_exception = true }
+    }
+    if is_exception { return false }
+    return true
 }
 
 @save
@@ -112,23 +351,35 @@ pub struct Saved {
     pub share_request_mode: String = "blacklist",
     pub tp_allow_users: SortedMap<String, bool> = SortedMap<String, bool>(),
     pub share_allow_users: SortedMap<String, bool> = SortedMap<String, bool>(),
-    pub incoming_tp_requests: SortedMap<String, i64> = SortedMap<String, i64>(),
-    pub outgoing_tp_request: String = ""
-    pub outgoing_tp_kind: String = ""
-    pub blocked_tp_users: SortedMap<String, bool> = SortedMap<String, bool>(),
-    pub blocked_share_users: SortedMap<String, bool> = SortedMap<String, bool>(),
     pub shared_with_me: SortedMap<String, SharedHomeRef> = SortedMap<String, SharedHomeRef>(),
     pub shared_out: SortedMap<String, SharedHomeRef> = SortedMap<String, SharedHomeRef>(),
-    pub incoming_home_requests: SortedMap<String, HomeRequest> = SortedMap<String, HomeRequest>(),
-    pub outgoing_home_request_to: String = "",
-    pub outgoing_home_request_home: String = "",
-    pub outgoing_home_request_kind: String = "",
-    pub outgoing_home_request_at: i64 = 0
 }
 
 @session(per: Owner.Player)
 pub struct PendingTeleport {
     pub seq: i64 = 0
+    pub active: bool = false
+    pub kind: String = ""
+    pub other_name: String = ""
+    pub tp_kind: String = ""
+    pub role: String = ""
+}
+
+@session(per: Owner.Player)
+pub struct PendingCrossDimension {
+    pub active: bool = false
+    pub kind: String = ""       // "home" or "tp"
+    pub home_name: String = ""
+    pub home_owner: String = ""
+    pub tp_other: String = ""
+    pub tp_kind: String = ""    // "to"/"here"
+    pub dest_world: String = ""
+    pub dest_x: f64 = 0.0
+    pub dest_y: f64 = 0.0
+    pub dest_z: f64 = 0.0
+    pub dest_yaw: f32 = 0.0
+    pub dest_pitch: f32 = 0.0
+    pub cost: i32 = 0
 }
 
 @save
@@ -142,13 +393,6 @@ pub struct SharedHomeRef {
     pub yaw: f64 = 0.0
     pub pitch: f64 = 0.0
     pub allow_offline: bool = false
-}
-
-@save
-pub struct HomeRequest {
-    pub home: String = ""
-    pub kind: String = ""
-    pub created_at: i64 = 0
 }
 
 // Commands
@@ -185,6 +429,12 @@ pub fn sethome(ctx: RegionCtx, src: Source, name: String = "home", mode: String 
     let death_timer = get_cooldown(death_last, Cooldowns {}.death, now)
     if death_timer > 0 {
         fail Text.parse("<red>You cannot use this command right now because you recently died. Wait {death_timer / 1000}s.")
+    }
+
+    let combat_last: i64 = saved.last_run.get("combat") ?? 0
+    let combat_timer = get_cooldown(combat_last, Cooldowns {}.combat, now)
+    if combat_timer > 0 {
+        fail Text.parse("<red>You cannot use this command right now because you were recently in combat. Wait {combat_timer / 1000}s.")
     }
 
     let location = try get_player_location(ctx, player)
@@ -230,6 +480,12 @@ pub fn home(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! Text {
     let death_timer = get_cooldown(death_last, Cooldowns {}.death, now)
     if death_timer > 0 {
         fail Text.parse("<red>You cannot use this command right now because you recently died. Wait {death_timer / 1000}s.")
+    }
+
+    let combat_last: i64 = saved.last_run.get("combat") ?? 0
+    let combat_timer = get_cooldown(combat_last, Cooldowns {}.combat, now)
+    if combat_timer > 0 {
+        fail Text.parse("<red>You cannot use this command right now because you were recently in combat. Wait {combat_timer / 1000}s.")
     }
 
     var home_location = Place { world: String(""), x: 0.0, y: 0.0, z: 0.0, yaw: 0.0, pitch: 0.0 }
@@ -309,14 +565,35 @@ pub fn home(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! Text {
     let destination_dimension = try get_user_dimension(ctx, destination)
 
     if destination_dimension != user_dimension {
-        fail Text.parse("<red>You cannot teleport to a home in a different dimension.")
+        let cost = try cross_dimension_cost(ctx, player, user_dimension.copy(), destination_dimension.copy())
+        var confirm = try PendingCrossDimension.of(ctx, player)
+        confirm.active = true
+        confirm.kind = String("home")
+        confirm.home_name = name.copy()
+        confirm.home_owner = String("")
+        confirm.tp_other = String("")
+        confirm.tp_kind = String("")
+        confirm.dest_world = home_location.world.copy()
+        confirm.dest_x = home_location.x
+        confirm.dest_y = home_location.y
+        confirm.dest_z = home_location.z
+        confirm.dest_yaw = home_location.yaw
+        confirm.dest_pitch = home_location.pitch
+        confirm.cost = cost
+        try confirm.put(ctx, player)
+        let dest_label = dimension_label(destination_dimension)
+        let xp_total = match ctx.player_experience(player) { ok(xp) => xp.total, err(_e) => 0 }
+        let remaining = xp_total - cost
+        return Text.parse("<yellow>Teleporting to '{name}' in {dest_label} costs {cost} experience points (you will have {remaining} left). Run /tpconfirm to proceed or /tpdecline to cancel.</yellow>")
     }
-
-    saved.last_run.insert(String(cooldown_key), now)
-    try saved.put(ctx, player)
 
     var pending = try PendingTeleport.of(ctx, player)
     pending.seq = pending.seq + 1
+    pending.active = true
+    pending.kind = String("home")
+    pending.other_name = String("")
+    pending.tp_kind = String("")
+    pending.role = String("moving")
     let seq = pending.seq
     try pending.put(ctx, player)
 
@@ -341,28 +618,26 @@ pub fn deletehome(ctx: RegionCtx, src: Source, name: String) -> Text ! Text {
     }
 
     // Cancel pending outgoing home request for this home
-    if saved.outgoing_home_request_to != "" and saved.outgoing_home_request_home == name {
-        let target_name = saved.outgoing_home_request_to.copy()
-        let req_kind = saved.outgoing_home_request_kind.copy()
-        match ctx.player_by_name(target_name.copy()) {
-            ok(target_player) => {
-                match Saved.of(ctx, target_player) {
-                    ok(target_saved_val) => {
-                        var target_saved = target_saved_val
-                        _ = target_saved.incoming_home_requests.remove(player_name)
-                        match target_saved.put(ctx, target_player) { ok => {}, err(_e) => {} }
+    let player_uuid_s = uuid_to_string(try ctx.player_uuid(player))
+    var g = try GlobalData.of(ctx)
+    cache_player_identity(mut g, player_name.copy(), player_uuid_s.copy())
+    match home_outgoing_for(g, player_uuid_s.copy()) {
+        some(out) => {
+            if out.home == name {
+                let target_name = display_name_for_uuid(g, out.to_uuid.copy(), out.to_name.copy())
+                let req_kind = out.kind.copy()
+                clear_home_request(mut g, player_uuid_s.copy(), out.to_uuid.copy())
+                match ctx.player_by_name(target_name.copy()) {
+                    ok(target_player) => {
                         match send_player_message(ctx, target_player, "\{text:\"{player_name}'s home {req_kind} request for '{name}' was cancelled because the home was deleted.\",color:\"yellow\"\}") { ok => {}, err(_e) => {} }
                     },
                     err(_e) => {}
                 }
-            },
-            err(_e) => {}
-        }
-        saved.outgoing_home_request_to = ""
-        saved.outgoing_home_request_home = ""
-        saved.outgoing_home_request_kind = ""
-        saved.outgoing_home_request_at = 0
+            }
+        },
+        none => {}
     }
+    try g.put(ctx)
 
     // Remove existing shares for this home and notify recipients
     var share_keys = List<String>()
@@ -427,32 +702,38 @@ pub fn renamehome(ctx: RegionCtx, src: Source, home_name: String, new_name: Stri
     _ = saved.home_location.remove(home_name)
     saved.home_location.insert(new_name.copy(), place)
 
-    if saved.outgoing_home_request_to != "" and saved.outgoing_home_request_home == home_name {
-        let target_name = saved.outgoing_home_request_to.copy()
-        saved.outgoing_home_request_home = new_name.copy()
-        match ctx.player_by_name(target_name.copy()) {
-            ok(target_player) => {
-                match Saved.of(ctx, target_player) {
-                    ok(target_saved_val) => {
-                        var target_saved = target_saved_val
-                        if target_saved.incoming_home_requests.contains(player_name) {
-                            let req = target_saved.incoming_home_requests[player_name].copy()
-                            if req.home == home_name {
-                                target_saved.incoming_home_requests.insert(player_name.copy(), HomeRequest {
-                                    home: new_name.copy(),
-                                    kind: req.kind.copy(),
-                                    created_at: req.created_at
-                                })
-                                match target_saved.put(ctx, target_player) { ok => {}, err(_e) => {} }
-                            }
-                        }
+    // Update pending outgoing home request for this home (global)
+    let player_uuid_s = uuid_to_string(try ctx.player_uuid(player))
+    var g = try GlobalData.of(ctx)
+    cache_player_identity(mut g, player_name.copy(), player_uuid_s.copy())
+    match home_outgoing_for(g, player_uuid_s.copy()) {
+        some(out) => {
+            if out.home == home_name {
+                let target_uuid = out.to_uuid.copy()
+                let target_name = display_name_for_uuid(g, target_uuid.copy(), out.to_name.copy())
+                let in_key = req_key(target_uuid.copy(), player_uuid_s.copy())
+                let out_key2 = req_key(player_uuid_s.copy(), target_uuid.copy())
+                if g.home_incoming.contains(in_key) {
+                    var inc = g.home_incoming[in_key].copy()
+                    inc.home = new_name.copy()
+                    g.home_incoming.insert(in_key, inc)
+                }
+                if g.home_outgoing.contains(out_key2) {
+                    var o2 = g.home_outgoing[out_key2].copy()
+                    o2.home = new_name.copy()
+                    g.home_outgoing.insert(out_key2, o2)
+                }
+                match ctx.player_by_name(target_name.copy()) {
+                    ok(target_player) => {
+                        match send_player_message(ctx, target_player, "\{text:\"{player_name} renamed a home in a pending {out.kind} request to '{new_name}'.\",color:\"yellow\"\}") { ok => {}, err(_e) => {} }
                     },
                     err(_e) => {}
                 }
-            },
-            err(_e) => {}
-        }
+            }
+        },
+        none => {}
     }
+    try g.put(ctx)
 
     var share_keys = List<String>()
     for (k, v) in saved.shared_out {
@@ -769,12 +1050,6 @@ pub fn homeyes(ctx: RegionCtx, src: Source, requester: Player) -> Text ! Text {
     try g.put(ctx)
 
     var requester_saved = try Saved.of(ctx, requester_player)
-    // legacy cleanup
-    _ = saved.incoming_home_requests.remove(requester_name.copy())
-    requester_saved.outgoing_home_request_to = ""
-    requester_saved.outgoing_home_request_home = ""
-    requester_saved.outgoing_home_request_kind = ""
-    requester_saved.outgoing_home_request_at = 0
 
     if req.kind == "share" {
         if not requester_saved.home_location.contains(req.home) {
@@ -834,11 +1109,16 @@ pub fn homeyes(ctx: RegionCtx, src: Source, requester: Player) -> Text ! Text {
 
     var pending = try PendingTeleport.of(ctx, player)
     pending.seq = pending.seq + 1
+    pending.active = true
+    pending.kind = String("home")
+    pending.other_name = requester_name.copy()
+    pending.tp_kind = String("invite")
+    pending.role = String("moving")
     let seq = pending.seq
     try pending.put(ctx, player)
     try send_player_message(ctx, player, "\{text:\"Teleporting in 5 seconds...\",color:\"yellow\"\}")
     try send_player_message(ctx, requester_player, "\{text:\"{player_name} accepted your home invite for '{req.home}'.\",color:\"green\"\}")
-    let captures = tp_countdown_captures(String("invite"), player_name.copy(), requester_name.copy(), req.home.copy(), String("invite"), seq, 4)
+    let captures = tp_countdown_captures(String("home"), player_name.copy(), requester_name.copy(), req.home.copy(), String("invite"), seq, 4, requester_name.copy())
     match TpCountdown.after(ctx, TaskOn.Player(player), 20, 0, captures) { ok(_t) => {}, err(_e) => {} }
     return Text.parse("<green>Accepted home invite. Teleporting in 5 seconds...")
 }
@@ -860,17 +1140,8 @@ pub fn homeno(ctx: RegionCtx, src: Source, requester: Player) -> Text ! Text {
     clear_home_request(mut g, requester_uuid.copy(), player_uuid.copy())
     try g.put(ctx)
 
-    var saved = try Saved.of(ctx, player)
-    _ = saved.incoming_home_requests.remove(requester_name.copy())
-    try saved.put(ctx, player)
-    var requester_saved = try Saved.of(ctx, requester_player)
-    if requester_saved.outgoing_home_request_to == player_name {
-        requester_saved.outgoing_home_request_to = ""
-        requester_saved.outgoing_home_request_home = ""
-        requester_saved.outgoing_home_request_kind = ""
-        requester_saved.outgoing_home_request_at = 0
-        try requester_saved.put(ctx, requester_player)
-    }
+    _ = player_name
+    _ = player_uuid
     try send_player_message(ctx, requester_player, "\{text:\"{player_name} denied your home {req.kind} request for '{req.home}'.\",color:\"red\"\}")
     return Text.parse("<green>Denied home {req.kind} request from '{requester_name}'.")
 }
@@ -893,14 +1164,8 @@ pub fn unsharehome(ctx: RegionCtx, src: Source, home_name: String, target: Playe
             if out.to_uuid == target_uuid and out.home == home_name {
                 clear_home_request(mut g, player_uuid.copy(), target_uuid.copy())
                 try g.put(ctx)
-                // legacy
-                var saved = try Saved.of(ctx, player)
-                if saved.outgoing_home_request_to == target_name and saved.outgoing_home_request_home == home_name {
-                    saved.outgoing_home_request_to = ""; saved.outgoing_home_request_home = ""; saved.outgoing_home_request_kind = ""; saved.outgoing_home_request_at = 0
-                    try saved.put(ctx, player)
-                }
                 match ctx.player_by_name(target_name.copy()) {
-                    ok(tp) => { var ts = try Saved.of(ctx, tp); _ = ts.incoming_home_requests.remove(player_name.copy()); try ts.put(ctx, tp)
+                    ok(tp) => {
                         try send_player_message(ctx, tp, "\{text:\"{player_name} cancelled their home {out.kind} request for '{home_name}'.\",color:\"yellow\"\}") },
                     err(_e) => {}
                 }
@@ -1023,6 +1288,12 @@ fn send_tp_request(ctx: RegionCtx, src: Source, target: Player, mode: String, ki
         fail Text.parse("<red>You cannot send teleport requests right now because you recently died. Wait {death_timer / 1000}s.")
     }
 
+    let combat_last: i64 = saved.last_run.get("combat") ?? 0
+    let combat_timer = get_cooldown(combat_last, Cooldowns {}.combat, now)
+    if combat_timer > 0 {
+        fail Text.parse("<red>You cannot send teleport requests right now because you were recently in combat. Wait {combat_timer / 1000}s.")
+    }
+
     let player_name = try ctx.player_name(player)
     let target_player = target
     if target_player == player {
@@ -1076,12 +1347,10 @@ fn send_tp_request(ctx: RegionCtx, src: Source, target: Player, mode: String, ki
         fail Text.parse("<red>{target_name} cannot receive teleport requests right now because they recently died. Wait {target_death_timer / 1000}s.")
     }
 
-    let player_location = try get_player_location(ctx, player)
-    let player_dimension = try get_user_dimension(ctx, player_location)
-    let target_location = try get_player_location(ctx, target_player)
-    let target_dimension = try get_user_dimension(ctx, target_location)
-    if player_dimension != target_dimension {
-        fail Text.parse("<red>You cannot create a teleport request across dimensions.")
+    let target_combat_last: i64 = target_saved.last_run.get("combat") ?? 0
+    let target_combat_timer = get_cooldown(target_combat_last, Cooldowns {}.combat, now)
+    if target_combat_timer > 0 {
+        fail Text.parse("<red>{target_name} cannot receive teleport requests right now because they were recently in combat. Wait {target_combat_timer / 1000}s.")
     }
 
     set_tp_request(mut g, player_uuid.copy(), player_name.copy(), target_uuid.copy(), target_name.copy(), kind.copy(), now)
@@ -1146,7 +1415,7 @@ pub fn tpaccept(ctx: RegionCtx, src: Source, requester: Player) -> Text ! Text {
         fail Text.parse("<red>Cannot accept: teleport requests are blocked between you and '{requester_name}'.")
     }
 
-    var saved = try Saved.of(ctx, player)
+    let saved = try Saved.of(ctx, player)
     if saved.tp_request_mode == "whitelist" and (not saved.tp_allow_users.contains(requester_uuid.copy())) {
         clear_tp_request(mut g, requester_uuid.copy(), player_uuid.copy())
         try g.put(ctx)
@@ -1158,7 +1427,7 @@ pub fn tpaccept(ctx: RegionCtx, src: Source, requester: Player) -> Text ! Text {
     let cooldown: i64 = Cooldowns {}.tp
     let tp_lock_key = "tp_lock"
 
-    var requester_saved = try Saved.of(ctx, requester_player)
+    let requester_saved = try Saved.of(ctx, requester_player)
     let requester_lock_last: i64 = requester_saved.last_run.get(tp_lock_key) ?? 0
     let requester_lock_timer = get_cooldown(requester_lock_last, cooldown, now)
     if requester_lock_timer > 0 {
@@ -1178,6 +1447,12 @@ pub fn tpaccept(ctx: RegionCtx, src: Source, requester: Player) -> Text ! Text {
         fail Text.parse("<red>You cannot accept teleport requests right now because you recently died. Wait {accepter_death_timer / 1000}s.")
     }
 
+    let accepter_combat_last: i64 = saved.last_run.get("combat") ?? 0
+    let accepter_combat_timer = get_cooldown(accepter_combat_last, Cooldowns {}.combat, now)
+    if accepter_combat_timer > 0 {
+        fail Text.parse("<red>You cannot accept teleport requests right now because you were recently in combat. Wait {accepter_combat_timer / 1000}s.")
+    }
+
     let requester_death_last: i64 = requester_saved.last_death.get("death") ?? 0
     let requester_death_timer = get_cooldown(requester_death_last, Cooldowns {}.death, now)
     if requester_death_timer > 0 {
@@ -1185,24 +1460,66 @@ pub fn tpaccept(ctx: RegionCtx, src: Source, requester: Player) -> Text ! Text {
         fail Text.parse("<red>You cannot accept {requester_name}'s teleport request because they recently died ({requester_death_timer / 1000}s cooldown).")
     }
 
+    let requester_combat_last: i64 = requester_saved.last_run.get("combat") ?? 0
+    let requester_combat_timer = get_cooldown(requester_combat_last, Cooldowns {}.combat, now)
+    if requester_combat_timer > 0 {
+        try send_player_message(ctx, requester_player, "\{text:\"Your teleport request to {player_name} could not be accepted because you were recently in combat ({requester_combat_timer / 1000}s cooldown).\",color:\"red\"\}")
+        fail Text.parse("<red>You cannot accept {requester_name}'s teleport request because they were recently in combat ({requester_combat_timer / 1000}s cooldown).")
+    }
+
     let player_location = try get_player_location(ctx, player)
     let player_dimension = try get_user_dimension(ctx, player_location)
     let requester_location = try get_player_location(ctx, requester_player)
     let requester_dimension = try get_user_dimension(ctx, requester_location)
-    if player_dimension != requester_dimension {
-        fail Text.parse("<red>You cannot accept a teleport request from a player in a different dimension.")
-    }
 
     let kind = outgoing.kind.copy()
     var moving_player = requester_player
     var moving_name = requester_name.copy()
     var other_player = player
     var other_name = player_name.copy()
+    var mover_dim = requester_dimension.copy()
+    var dest_dim = player_dimension.copy()
     if kind == "here" {
         moving_player = player
         moving_name = player_name.copy()
         other_player = requester_player
         other_name = requester_name.copy()
+        mover_dim = player_dimension.copy()
+        dest_dim = requester_dimension.copy()
+    }
+
+    // Cross-dimension teleport: require confirmation from the moving player.
+    if mover_dim != dest_dim {
+        let cost = try cross_dimension_cost(ctx, moving_player, mover_dim.copy(), dest_dim.copy())
+
+        // clear accepted request
+        clear_tp_request(mut g, requester_uuid.copy(), player_uuid.copy())
+        try g.put(ctx)
+
+        var confirm = try PendingCrossDimension.of(ctx, moving_player)
+        confirm.active = true
+        confirm.kind = String("tp")
+        confirm.home_name = String("")
+        confirm.home_owner = String("")
+        confirm.tp_other = other_name.copy()
+        confirm.tp_kind = kind.copy()
+        confirm.dest_world = dest_dim.copy()
+        confirm.dest_x = 0.0
+        confirm.dest_y = 0.0
+        confirm.dest_z = 0.0
+        confirm.dest_yaw = 0.0
+        confirm.dest_pitch = 0.0
+        confirm.cost = cost
+        try confirm.put(ctx, moving_player)
+
+        let dest_label = dimension_label(dest_dim.copy())
+        let mover_xp_total = match ctx.player_experience(moving_player) { ok(xp) => xp.total, err(_e) => 0 }
+        let mover_remaining = mover_xp_total - cost
+        if moving_player == player {
+            return Text.parse("<yellow>Teleporting to '{other_name}' in {dest_label} costs {cost} experience points (you will have {mover_remaining} left). Run /tpconfirm to proceed or /tpdecline to cancel.</yellow>")
+        }
+        try send_player_message(ctx, requester_player, "\{text:\"Your teleport to {player_name} crosses dimensions ({dest_label}) and costs {cost} experience points (you will have {mover_remaining} left). Run /tpconfirm to proceed or /tpdecline to cancel.\",color:\"yellow\"\}")
+        return Text.parse("<green>Accepted. {moving_name} must confirm cross-dimension teleport cost ({cost} XP, {mover_remaining} left after) before teleporting.</green>")
     }
 
     // clear accepted request
@@ -1269,23 +1586,30 @@ pub fn tpaccept(ctx: RegionCtx, src: Source, requester: Player) -> Text ! Text {
 
     try g.put(ctx)
 
-    // legacy cleanup
-    _ = saved.incoming_tp_requests.remove(requester_name.copy())
-    saved.outgoing_tp_request = ""
-    saved.outgoing_tp_kind = ""
-    saved.last_run.insert(String(tp_lock_key), now)
-    try saved.put(ctx, player)
-
-    requester_saved.outgoing_tp_request = ""
-    requester_saved.outgoing_tp_kind = ""
-    _ = requester_saved.incoming_tp_requests.remove(player_name.copy())
-    requester_saved.last_run.insert(String(tp_lock_key), now)
-    try requester_saved.put(ctx, requester_player)
-
     var pending = try PendingTeleport.of(ctx, moving_player)
     pending.seq = pending.seq + 1
+    pending.active = true
+    pending.kind = String("tp")
+    pending.other_name = other_name.copy()
+    pending.tp_kind = kind.copy()
+    pending.role = String("moving")
     let seq = pending.seq
     try pending.put(ctx, moving_player)
+
+    // mark destination so container-open on destination can cancel
+    match PendingTeleport.of(ctx, other_player) {
+        ok(dest_pending_val) => {
+            var dest_pending = dest_pending_val
+            dest_pending.seq = dest_pending.seq + 1
+            dest_pending.active = true
+            dest_pending.kind = String("tp")
+            dest_pending.other_name = moving_name.copy()
+            dest_pending.tp_kind = kind.copy()
+            dest_pending.role = String("destination")
+            match dest_pending.put(ctx, other_player) { ok => {}, err(_e) => {} }
+        },
+        err(_e) => {}
+    }
 
     let start_msg = "\{text:\"Teleporting in 5 seconds...\",color:\"yellow\"\}"
     try send_player_message(ctx, moving_player, start_msg)
@@ -1323,17 +1647,9 @@ pub fn tpdeny(ctx: RegionCtx, src: Source, requester: Player) -> Text ! Text {
     try g.put(ctx)
 
     let now: i64 = try ctx.server_now_millis()
-    // legacy cleanup
-    var saved = try Saved.of(ctx, player)
-    _ = saved.incoming_tp_requests.remove(requester_name.copy())
-    try saved.put(ctx, player)
     var requester_saved = try Saved.of(ctx, requester_player)
-    if requester_saved.outgoing_tp_request == player_name {
-        requester_saved.outgoing_tp_request = ""
-        requester_saved.outgoing_tp_kind = ""
-        requester_saved.last_run.insert(String("tp_lock"), now)
-        try requester_saved.put(ctx, requester_player)
-    }
+    requester_saved.last_run.insert(String("tp_lock"), now)
+    try requester_saved.put(ctx, requester_player)
 
     try send_player_message(ctx, requester_player, "\{text:\"{player_name} denied your teleport request.\",color:\"red\"\}")
     _ = req.created_at
@@ -1358,16 +1674,8 @@ pub fn tpcancel(ctx: RegionCtx, src: Source) -> Text ! Text {
     clear_tp_request(mut g, player_uuid.copy(), target_uuid.copy())
     try g.put(ctx)
 
-    var saved = try Saved.of(ctx, player)
-    saved.outgoing_tp_request = ""
-    saved.outgoing_tp_kind = ""
-    try saved.put(ctx, player)
-
     match ctx.player_by_name(target_name.copy()) {
         ok(target_player) => {
-            var target_saved = try Saved.of(ctx, target_player)
-            _ = target_saved.incoming_tp_requests.remove(player_name)
-            try target_saved.put(ctx, target_player)
             try send_player_message(ctx, target_player, "\{text:\"{player_name} cancelled their teleport request.\",color:\"yellow\"\}")
         },
         err(_e) => {}
@@ -1720,30 +2028,6 @@ fn cancel_tp_between(ctx: RegionCtx, a_name: String, b_name: String, notify: boo
     }
 
     match g.put(ctx) { ok => {}, err(_e) => {} }
-
-    // legacy field cleanup for online players
-    match ctx.player_by_name(a_canon.copy()) {
-        ok(a_player) => {
-            match Saved.of(ctx, a_player) {
-                ok(sv) => { var s2 = sv
-                    if s2.outgoing_tp_request == b_canon { s2.outgoing_tp_request = ""; s2.outgoing_tp_kind = "" }
-                    _ = s2.incoming_tp_requests.remove(b_canon.copy())
-                    match s2.put(ctx, a_player) { ok => {}, err(_e) => {} }
-                }, err(_e) => {}
-            }
-        }, err(_e) => {}
-    }
-    match ctx.player_by_name(b_canon.copy()) {
-        ok(b_player) => {
-            match Saved.of(ctx, b_player) {
-                ok(sv) => { var s2 = sv
-                    if s2.outgoing_tp_request == a_canon { s2.outgoing_tp_request = ""; s2.outgoing_tp_kind = "" }
-                    _ = s2.incoming_tp_requests.remove(a_canon.copy())
-                    match s2.put(ctx, b_player) { ok => {}, err(_e) => {} }
-                }, err(_e) => {}
-            }
-        }, err(_e) => {}
-    }
 }
 fn revoke_shares_between(ctx: RegionCtx, owner_name: String, recipient_name: String, notify: bool) ! AbiError {
     match ctx.player_by_name(owner_name.copy()) {
@@ -1843,22 +2127,6 @@ fn cancel_home_requests_between(ctx: RegionCtx, a_name: String, b_name: String, 
     }
 
     match g.put(ctx) { ok => {}, err(_e) => {} }
-
-    // legacy cleanup
-    match ctx.player_by_name(a_canon.copy()) {
-        ok(a_player) => { match Saved.of(ctx, a_player) { ok(sv) => { var s2 = sv
-            if s2.outgoing_home_request_to == b_canon { s2.outgoing_home_request_to = ""; s2.outgoing_home_request_home = ""; s2.outgoing_home_request_kind = ""; s2.outgoing_home_request_at = 0 }
-            _ = s2.incoming_home_requests.remove(b_canon.copy())
-            match s2.put(ctx, a_player) { ok => {}, err(_e) => {} }
-        }, err(_e) => {} } }, err(_e) => {}
-    }
-    match ctx.player_by_name(b_canon.copy()) {
-        ok(b_player) => { match Saved.of(ctx, b_player) { ok(sv) => { var s2 = sv
-            if s2.outgoing_home_request_to == a_canon { s2.outgoing_home_request_to = ""; s2.outgoing_home_request_home = ""; s2.outgoing_home_request_kind = ""; s2.outgoing_home_request_at = 0 }
-            _ = s2.incoming_home_requests.remove(a_canon.copy())
-            match s2.put(ctx, b_player) { ok => {}, err(_e) => {} }
-        }, err(_e) => {} } }, err(_e) => {}
-    }
 }
 fn apply_block_side_effects(ctx: RegionCtx, a_name: String, b_name: String, tp: bool, share: bool) ! AbiError {
     if tp {
@@ -2145,6 +2413,128 @@ impl Argument for SettingsValue {
     }
 }
 
+@command("tpdecline")
+pub fn tpdecline(ctx: RegionCtx, src: Source) -> Text ! Text {
+    let player = src.player() else {
+        fail Text.parse("<red>This command can only be run by a player.")
+    }
+    var confirm = try PendingCrossDimension.of(ctx, player)
+    if not confirm.active {
+        fail Text.parse("<red>You do not have a pending cross-dimension teleport to confirm.")
+    }
+    confirm.active = false
+    try confirm.put(ctx, player)
+    return Text.parse("<green>Cross-dimension teleport cancelled.</green>")
+}
+
+@command("tpconfirm")
+pub fn tpconfirm(ctx: RegionCtx, src: Source) -> Text ! Text {
+    let player = src.player() else {
+        fail Text.parse("<red>This command can only be run by a player.")
+    }
+    let player_name = try ctx.player_name(player)
+    let now: i64 = try ctx.server_now_millis()
+    let saved = try Saved.of(ctx, player)
+    let death_last: i64 = saved.last_death.get("death") ?? 0
+    let death_timer = get_cooldown(death_last, Cooldowns {}.death, now)
+    if death_timer > 0 {
+        fail Text.parse("<red>You cannot use this command right now because you recently died. Wait {death_timer / 1000}s.")
+    }
+    let combat_last: i64 = saved.last_run.get("combat") ?? 0
+    let combat_timer = get_cooldown(combat_last, Cooldowns {}.combat, now)
+    if combat_timer > 0 {
+        fail Text.parse("<red>You cannot use this command right now because you were recently in combat. Wait {combat_timer / 1000}s.")
+    }
+
+    let confirm = try PendingCrossDimension.of(ctx, player)
+    if not confirm.active {
+        fail Text.parse("<red>You do not have a pending cross-dimension teleport to confirm.")
+    }
+
+    if confirm.kind == "home" {
+        // Revalidate before starting countdown.
+        let user_location = try get_player_location(ctx, player)
+        let user_dimension = try get_user_dimension(ctx, user_location)
+        if user_dimension != confirm.dest_world {
+            let cost = try cross_dimension_cost(ctx, player, user_dimension.copy(), confirm.dest_world.copy())
+            _ = cost
+        }
+
+        var pending = try PendingTeleport.of(ctx, player)
+        pending.seq = pending.seq + 1
+        pending.active = true
+        pending.kind = String("home")
+        pending.other_name = String("")
+        pending.tp_kind = String("confirm")
+        pending.role = String("moving")
+        let seq = pending.seq
+        try pending.put(ctx, player)
+
+        let captures = home_confirm_captures(player_name.copy(), seq, 4)
+        match HomeConfirmCountdown.after(ctx, TaskOn.Player(player), 20, 0, captures) { ok(_t) => {}, err(_e) => {} }
+        return Text.parse("<yellow>Teleporting in 5 seconds...</yellow>")
+    }
+
+    if confirm.kind == "tp" {
+        let other_name = confirm.tp_other.copy()
+        let other_player = match ctx.player_by_name(other_name.copy()) {
+            ok(p) => p,
+            err(_e) => fail Text.parse("<red>The other player is no longer online.")
+        }
+
+        let mover_location = try get_player_location(ctx, player)
+        let mover_dim = try get_user_dimension(ctx, mover_location)
+        let other_location = try get_player_location(ctx, other_player)
+        let other_dim = try get_user_dimension(ctx, other_location)
+
+        if mover_dim != other_dim {
+            let cost = try cross_dimension_cost(ctx, player, mover_dim.copy(), other_dim.copy())
+            _ = cost
+        }
+
+        // consume confirmation
+        let tp_kind = confirm.tp_kind.copy()
+        var c2 = confirm
+        c2.active = false
+        try c2.put(ctx, player)
+
+        // start TP countdown (moving player is confirmer)
+        var pending = try PendingTeleport.of(ctx, player)
+        pending.seq = pending.seq + 1
+        pending.active = true
+        pending.kind = String("tp")
+        pending.other_name = other_name.copy()
+        pending.tp_kind = tp_kind.copy()
+        pending.role = String("moving")
+        let seq = pending.seq
+        try pending.put(ctx, player)
+
+        match PendingTeleport.of(ctx, other_player) {
+            ok(dest_pending_val) => {
+                var dest_pending = dest_pending_val
+                dest_pending.seq = dest_pending.seq + 1
+                dest_pending.active = true
+                dest_pending.kind = String("tp")
+                dest_pending.other_name = player_name.copy()
+                dest_pending.tp_kind = tp_kind.copy()
+                dest_pending.role = String("destination")
+                match dest_pending.put(ctx, other_player) { ok => {}, err(_e) => {} }
+            },
+            err(_e) => {}
+        }
+
+        let start_msg = "\{text:\"Teleporting in 5 seconds...\",color:\"yellow\"\}"
+        try send_player_message(ctx, player, start_msg)
+        try send_player_message(ctx, other_player, start_msg)
+
+        let captures = tp_countdown_captures(String("tp"), player_name.copy(), other_name.copy(), String(""), tp_kind.copy(), seq, 4)
+        match TpCountdown.after(ctx, TaskOn.Player(player), 20, 0, captures) { ok(_t) => {}, err(_e) => {} }
+        return Text.parse("<yellow>Teleporting in 5 seconds...</yellow>")
+    }
+
+    fail Text.parse("<red>Invalid pending teleport confirmation.")
+}
+
 @command("settings")
 pub fn settings(ctx: RegionCtx, src: Source, setting: SettingsKey, value: SettingsValue) -> Text ! Text {
     let player = src.player() else {
@@ -2201,7 +2591,6 @@ pub fn settings(ctx: RegionCtx, src: Source, setting: SettingsKey, value: Settin
                     let req_name = display_name_for_uuid(g, requester_uuid.copy(), req.to_name.copy())
                     match ctx.player_by_name(req_name.copy()) {
                         ok(other_player) => {
-                            match Saved.of(ctx, other_player) { ok(sv) => { var os = sv; if os.outgoing_tp_request == player_name { os.outgoing_tp_request = ""; os.outgoing_tp_kind = "" }; match os.put(ctx, other_player) { ok => {}, err(_e) => {} } }, err(_e) => {} }
                             match send_player_message(ctx, other_player, "\{text:\"Your teleport request to {player_name} was cancelled because they switched to whitelist mode.\",color:\"yellow\"\}") { ok => {}, err(_e) => {} }
                         },
                         err(_e) => {}
@@ -2234,7 +2623,6 @@ pub fn settings(ctx: RegionCtx, src: Source, setting: SettingsKey, value: Settin
                     let req_name = display_name_for_uuid(g, requester_uuid.copy(), req.to_name.copy())
                     match ctx.player_by_name(req_name.copy()) {
                         ok(other_player) => {
-                            match Saved.of(ctx, other_player) { ok(sv) => { var os = sv; if os.outgoing_home_request_to == player_name { os.outgoing_home_request_to = ""; os.outgoing_home_request_home = ""; os.outgoing_home_request_kind = ""; os.outgoing_home_request_at = 0 }; match os.put(ctx, other_player) { ok => {}, err(_e) => {} } }, err(_e) => {} }
                             match send_player_message(ctx, other_player, "\{text:\"Your home {req.kind} request to {player_name} for '{req.home}' was cancelled because they switched to whitelist mode.\",color:\"yellow\"\}") { ok => {}, err(_e) => {} }
                         },
                         err(_e) => {}
@@ -2291,6 +2679,11 @@ pub fn tp_countdown(ctx: RegionCtx, captures: List<u8>) ! AbiError {
                 match ctx.player_by_name(other_name.copy()) {
                     ok(other_player) => {
                         match send_player_message(ctx, other_player, "\{text:\"Teleport cancelled: the other player left before the teleport.\",color:\"red\"\}") { ok => {}, err(_e2) => {} }
+                        // clear destination marker if present
+                        match PendingTeleport.of(ctx, other_player) {
+                            ok(pv) => { var p2 = pv; if p2.active and p2.role == "destination" and p2.other_name == player_name { p2.active = false; p2.role = String(""); match p2.put(ctx, other_player) { ok => {}, err(_e3) => {} } } },
+                            err(_e3) => {}
+                        }
                     },
                     err(_e2) => {}
                 }
@@ -2325,6 +2718,15 @@ pub fn tp_countdown(ctx: RegionCtx, captures: List<u8>) ! AbiError {
         let next = tp_countdown_captures(kind.copy(), player_name.copy(), other_name.copy(), home_name.copy(), tp_kind.copy(), seq, remaining - 1, home_owner.copy())
         match TpCountdown.after(ctx, TaskOn.Player(player), 20, 0, next) { ok(_t) => {}, err(_e) => {} }
         return
+    }
+
+    // countdown finished; mark inactive
+    match PendingTeleport.of(ctx, player) {
+        ok(pv) => {
+            var p2 = pv
+            if p2.seq == seq { p2.active = false; match p2.put(ctx, player) { ok => {}, err(_e) => {} } }
+        },
+        err(_e) => {}
     }
 
     if kind == "home" {
@@ -2454,10 +2856,30 @@ pub fn tp_countdown(ctx: RegionCtx, captures: List<u8>) ! AbiError {
             err(_e) => return
         }
         if destination_dimension != user_dimension {
-            match send_player_message(ctx, player, "\{text:\"Teleport cancelled: different dimension.\",color:\"red\"\}") { ok => {}, err(_e) => {} }
-            return
+            let cost = dimension_cost(destination_dimension.copy())
+            let adv = dimension_advancement(destination_dimension.copy())
+            if adv != "" {
+                let has = match ctx.player_advancement_done(player, adv.copy()) { ok(v) => v, err(_e) => false }
+                if not has {
+                    match send_player_message(ctx, player, "\{text:\"Teleport cancelled: you do not have permission to teleport to that dimension.\",color:\"red\"\}") { ok => {}, err(_e) => {} }
+                    return
+                }
+            }
+            let xp_info = match ctx.player_experience(player) {
+                ok(xp) => (experience.spendable(xp) >= i64(cost), xp.total),
+                err(_e) => (false, 0)
+            }
+            if not xp_info.0 {
+                match send_player_message(ctx, player, "\{text:\"Teleport cancelled: you need {cost} experience points to teleport. You currently have {xp_info.1}.\",color:\"red\"\}") { ok => {}, err(_e) => {} }
+                return
+            }
+            match ctx.player_teleport(player, destination) { ok => {}, err(_e) => return }
+            if cost > 0 {
+                match ctx.player_teleport_cost_points(player, destination, cost) { ok => {}, err(_e) => {} }
+            }
+        } else {
+            match ctx.player_teleport(player, destination) { ok => {}, err(_e) => return }
         }
-        match ctx.player_teleport(player, destination) { ok => {}, err(_e) => return }
         let now = match ctx.server_now_millis() { ok(n) => n, err(_e) => 0 }
         saved.last_run.insert(String("home"), now)
         match saved.put(ctx, player) { ok => {}, err(_e) => {} }
@@ -2490,22 +2912,167 @@ pub fn tp_countdown(ctx: RegionCtx, captures: List<u8>) ! AbiError {
             ok(d) => d,
             err(_e) => return
         }
-        if player_dimension != other_dimension {
-            let msg = "\{text:\"Teleport cancelled: players are in different dimensions.\",color:\"red\"\}"
-            match send_player_message(ctx, player, msg) { ok => {}, err(_e) => {} }
-            match send_player_message(ctx, other_player, msg) { ok => {}, err(_e) => {} }
-            return
-        }
+        // Cross-dimension TP is allowed when confirmed; XP cost is deducted after successful teleport.
 
-        if tp_kind == "here" {
+        if player_dimension != other_dimension {
+            let cost = dimension_cost(other_dimension.copy())
+            let adv = dimension_advancement(other_dimension.copy())
+            if adv != "" {
+                let has = match ctx.player_advancement_done(player, adv.copy()) { ok(v) => v, err(_e) => false }
+                if not has {
+                    match send_player_message(ctx, player, "\{text:\"Teleport cancelled: you do not have permission to teleport to that dimension.\",color:\"red\"\}") { ok => {}, err(_e) => {} }
+                    match send_player_message(ctx, other_player, "\{text:\"The player could not be teleported.\",color:\"red\"\}") { ok => {}, err(_e) => {} }
+                    match PendingTeleport.of(ctx, other_player) { ok(pv) => { var p2 = pv; if p2.active and p2.role == "destination" and p2.other_name == player_name { p2.active = false; p2.role = String(""); match p2.put(ctx, other_player) { ok => {}, err(_e3) => {} } } }, err(_e3) => {} }
+                    return
+                }
+            }
+            let xp_info = match ctx.player_experience(player) {
+                ok(xp) => (experience.spendable(xp) >= i64(cost), xp.total),
+                err(_e) => (false, 0)
+            }
+            if not xp_info.0 {
+                match send_player_message(ctx, player, "\{text:\"Teleport cancelled: you need {cost} experience points to teleport. You currently have {xp_info.1}.\",color:\"red\"\}") { ok => {}, err(_e) => {} }
+                match send_player_message(ctx, other_player, "\{text:\"The player could not be teleported.\",color:\"red\"\}") { ok => {}, err(_e) => {} }
+                match PendingTeleport.of(ctx, other_player) { ok(pv) => { var p2 = pv; if p2.active and p2.role == "destination" and p2.other_name == player_name { p2.active = false; p2.role = String(""); match p2.put(ctx, other_player) { ok => {}, err(_e3) => {} } } }, err(_e3) => {} }
+                return
+            }
             match ctx.player_teleport(player, other_location) { ok => {}, err(_e) => return }
+            if cost > 0 {
+                match ctx.player_teleport_cost_points(player, other_location, cost) { ok => {}, err(_e) => {} }
+            }
         } else {
             match ctx.player_teleport(player, other_location) { ok => {}, err(_e) => return }
         }
+
+        // Apply TP cooldown on successful completion (deferred from /tpaccept).
+        let now = match ctx.server_now_millis() { ok(n) => n, err(_e) => 0 }
+        match Saved.of(ctx, player) {
+            ok(sv) => { var s2 = sv; s2.last_run.insert(String("tp_lock"), now); match s2.put(ctx, player) { ok => {}, err(_e) => {} } },
+            err(_e) => {}
+        }
+        match Saved.of(ctx, other_player) {
+            ok(sv) => { var s2 = sv; s2.last_run.insert(String("tp_lock"), now); match s2.put(ctx, other_player) { ok => {}, err(_e) => {} } },
+            err(_e) => {}
+        }
+
+        // Clear destination marker.
+        match PendingTeleport.of(ctx, other_player) {
+            ok(pv) => {
+                var p2 = pv
+                if p2.active and p2.role == "destination" and p2.other_name == player_name {
+                    p2.active = false
+                    p2.role = String("")
+                    match p2.put(ctx, other_player) { ok => {}, err(_e) => {} }
+                }
+            },
+            err(_e) => {}
+        }
+
         let msg = "\{text:\"Teleported.\",color:\"green\"\}"
         match send_player_message(ctx, player, msg) { ok => {}, err(_e) => {} }
         match send_player_message(ctx, other_player, msg) { ok => {}, err(_e) => {} }
     }
+}
+
+fn home_confirm_captures(player_name: String, seq: i64, remaining: i64) -> List<u8> {
+    var m = LinkedMap<String, Tag>()
+    m.insert(String("player"), Tag.String(player_name.copy()))
+    m.insert(String("seq"), Tag.Long(seq))
+    m.insert(String("remaining"), Tag.Long(remaining))
+    var bytes = List<u8>()
+    encode_any(Tag.Compound(m), mut bytes)
+    return bytes
+}
+
+@task
+pub fn home_confirm_countdown(ctx: RegionCtx, captures: List<u8>) ! AbiError {
+    var at: usize = 0
+    let Tag.Compound(m) = match decode_any(captures, mut at) {
+        ok(tag) => tag,
+        err(_e) => return
+    } else return
+
+    let Tag.String(player_name) = m.find("player") else return
+    let Tag.Long(seq) = m.find("seq") else return
+    let Tag.Long(remaining) = m.find("remaining") else return
+
+    let player = match ctx.player_by_name(player_name.copy()) { ok(p) => p, err(_e) => return }
+    let pending = match PendingTeleport.of(ctx, player) { ok(p) => p, err(_e) => return }
+    if pending.seq != seq { return }
+
+    if remaining > 0 {
+        let msg = "\{text:\"Teleporting in {remaining} seconds...\",color:\"yellow\"\}"
+        match send_player_message(ctx, player, msg) { ok => {}, err(_e) => {} }
+        let next = home_confirm_captures(player_name.copy(), seq, remaining - 1)
+        match HomeConfirmCountdown.after(ctx, TaskOn.Player(player), 20, 0, next) { ok(_t) => {}, err(_e) => {} }
+        return
+    }
+
+    // final
+    match PendingTeleport.of(ctx, player) {
+        ok(pv) => { var p2 = pv; if p2.seq == seq { p2.active = false; match p2.put(ctx, player) { ok => {}, err(_e) => {} } } },
+        err(_e) => {}
+    }
+
+    let confirm = match PendingCrossDimension.of(ctx, player) { ok(c) => c, err(_e) => return }
+    if not confirm.active or confirm.kind != "home" {
+        match send_player_message(ctx, player, "\{text:\"Teleport cancelled: pending confirmation no longer exists.\",color:\"red\"\}") { ok => {}, err(_e) => {} }
+        return
+    }
+    // consume confirmation
+    var c2 = confirm
+    c2.active = false
+    match c2.put(ctx, player) { ok => {}, err(_e) => {} }
+
+    let world = match ctx.world_by_name(c2.dest_world.copy()) {
+        ok(w) => w,
+        err(_e) => { match send_player_message(ctx, player, "\{text:\"Teleport cancelled: destination world unavailable.\",color:\"red\"\}") { ok => {}, err(_e2) => {} }; return }
+    }
+    let destination = Location {
+        world: world.raw,
+        x: c2.dest_x,
+        y: c2.dest_y,
+        z: c2.dest_z,
+        yaw: c2.dest_yaw,
+        pitch: c2.dest_pitch
+    }
+
+    let user_location = match get_player_location(ctx, player) { ok(l) => l, err(_e) => return }
+    let user_dimension = match get_user_dimension(ctx, user_location) { ok(d) => d, err(_e) => return }
+    let destination_dimension = match get_user_dimension(ctx, destination) { ok(d) => d, err(_e) => return }
+
+    if destination_dimension != user_dimension {
+        let cost = dimension_cost(destination_dimension.copy())
+        let adv = dimension_advancement(destination_dimension.copy())
+        if adv != "" {
+            let has = match ctx.player_advancement_done(player, adv.copy()) { ok(v) => v, err(_e) => false }
+            if not has {
+                match send_player_message(ctx, player, "\{text:\"Teleport cancelled: you do not have permission to teleport to that dimension.\",color:\"red\"\}") { ok => {}, err(_e) => {} }
+                return
+            }
+        }
+        let xp_info = match ctx.player_experience(player) {
+            ok(xp) => (experience.spendable(xp) >= i64(cost), xp.total),
+            err(_e) => (false, 0)
+        }
+        if not xp_info.0 {
+            match send_player_message(ctx, player, "\{text:\"Teleport cancelled: you need {cost} experience points to teleport. You currently have {xp_info.1}.\",color:\"red\"\}") { ok => {}, err(_e) => {} }
+            return
+        }
+        match ctx.player_teleport(player, destination) { ok => {}, err(_e) => return }
+        if cost > 0 {
+            match ctx.player_teleport_cost_points(player, destination, cost) { ok => {}, err(_e) => {} }
+        }
+    } else {
+        match ctx.player_teleport(player, destination) { ok => {}, err(_e) => return }
+    }
+
+    let now = match ctx.server_now_millis() { ok(n) => n, err(_e) => 0 }
+    match Saved.of(ctx, player) {
+        ok(saved_val) => { var saved = saved_val; saved.last_run.insert(String("home"), now); match saved.put(ctx, player) { ok => {}, err(_e) => {} } },
+        err(_e) => {}
+    }
+    match send_player_message(ctx, player, "\{text:\"Teleported.\",color:\"green\"\}") { ok => {}, err(_e) => {} }
 }
 
 fn home_timeout_captures(requester_uuid: String, target_uuid: String, created_at: i64) -> List<u8> {
@@ -2549,7 +3116,7 @@ pub fn home_timeout(ctx: RegionCtx, captures: List<u8>) ! AbiError {
     }
 
     let requester_name = display_name_for_uuid(g, requester_uuid.copy(), req.to_name.copy())
-    let target_name = display_name_for_uuid(g, target_uuid.copy(), req.to_name.copy())
+    let target_name = display_name_for_uuid(g, target_uuid.copy(), String("player"))
     let kind = req.kind.copy()
     let home_name = req.home.copy()
     clear_home_request(mut g, requester_uuid.copy(), target_uuid.copy())
@@ -2557,22 +3124,12 @@ pub fn home_timeout(ctx: RegionCtx, captures: List<u8>) ! AbiError {
 
     match ctx.player_by_name(requester_name.copy()) {
         ok(requester_player) => {
-            match Saved.of(ctx, requester_player) { ok(sv) => { var s2 = sv
-                if s2.outgoing_home_request_to == target_name and s2.outgoing_home_request_at == created_at {
-                    s2.outgoing_home_request_to = ""; s2.outgoing_home_request_home = ""; s2.outgoing_home_request_kind = ""; s2.outgoing_home_request_at = 0
-                    match s2.put(ctx, requester_player) { ok => {}, err(_e) => {} }
-                }
-            }, err(_e) => {} }
             match send_player_message(ctx, requester_player, "\{text:\"Your home {kind} request to {target_name} for '{home_name}' expired.\",color:\"yellow\"\}") { ok => {}, err(_e) => {} }
         },
         err(_e) => {}
     }
     match ctx.player_by_name(target_name.copy()) {
         ok(target_player) => {
-            match Saved.of(ctx, target_player) { ok(sv) => { var s2 = sv
-                _ = s2.incoming_home_requests.remove(requester_name.copy())
-                match s2.put(ctx, target_player) { ok => {}, err(_e) => {} }
-            }, err(_e) => {} }
             match send_player_message(ctx, target_player, "\{text:\"Home {kind} request from {requester_name} for '{home_name}' expired.\",color:\"yellow\"\}") { ok => {}, err(_e) => {} }
         },
         err(_e) => {}
@@ -2601,24 +3158,12 @@ pub fn tp_timeout(ctx: RegionCtx, captures: List<u8>) ! AbiError {
     let Tag.String(target_uuid) = m.find("target_uuid") else return
     let Tag.Long(created_at) = m.find("created_at") else return
 
-    var g = match GlobalData.of(ctx) {
-        ok(v) => v,
-        err(_e) => return
-    }
-
-    let req = match tp_incoming_for(g, target_uuid.copy(), requester_uuid.copy()) {
-        some(r) => r,
-        none => return
-    }
-    if req.created_at != created_at {
-        return
-    }
-
-    // Ensure outgoing matches
+    var g = match GlobalData.of(ctx) { ok(v) => v, err(_e) => return }
+    let req = match tp_incoming_for(g, target_uuid.copy(), requester_uuid.copy()) { some(r) => r, none => return }
+    if req.created_at != created_at { return }
     match tp_outgoing_for(g, requester_uuid.copy()) {
         some(out) => {
             if out.to_uuid != target_uuid or out.created_at != created_at {
-                // stale incoming
                 _ = g.tp_incoming.remove(req_key(target_uuid.copy(), requester_uuid.copy()))
                 match g.put(ctx) { ok => {}, err(_e) => {} }
                 return
@@ -2633,23 +3178,15 @@ pub fn tp_timeout(ctx: RegionCtx, captures: List<u8>) ! AbiError {
 
     let requester_name = display_name_for_uuid(g, requester_uuid.copy(), req.to_name.copy())
     let target_name = display_name_for_uuid(g, target_uuid.copy(), String("player"))
-
     clear_tp_request(mut g, requester_uuid.copy(), target_uuid.copy())
     match g.put(ctx) { ok => {}, err(_e) => {} }
 
-    let now = match ctx.server_now_millis() {
-        ok(n) => n,
-        err(_e) => 0
-    }
-
-    // Apply cooldown/cleanup to requester if online
+    let now = match ctx.server_now_millis() { ok(n) => n, err(_e) => 0 }
     match ctx.player_by_name(requester_name.copy()) {
         ok(requester_player) => {
             match Saved.of(ctx, requester_player) {
                 ok(saved_val) => {
                     var requester_saved = saved_val
-                    requester_saved.outgoing_tp_request = ""
-                    requester_saved.outgoing_tp_kind = ""
                     requester_saved.last_run.insert(String("tp_lock"), now)
                     match requester_saved.put(ctx, requester_player) { ok => {}, err(_e) => {} }
                 },
@@ -2659,18 +3196,8 @@ pub fn tp_timeout(ctx: RegionCtx, captures: List<u8>) ! AbiError {
         },
         err(_e) => {}
     }
-
     match ctx.player_by_name(target_name.copy()) {
         ok(target_player) => {
-            // also clear legacy field if present
-            match Saved.of(ctx, target_player) {
-                ok(saved_val) => {
-                    var target_saved = saved_val
-                    _ = target_saved.incoming_tp_requests.remove(requester_name.copy())
-                    match target_saved.put(ctx, target_player) { ok => {}, err(_e) => {} }
-                },
-                err(_e) => {}
-            }
             match send_player_message(ctx, target_player, "\{text:\"Teleport request from {requester_name} expired.\",color:\"yellow\"\}") { ok => {}, err(_e) => {} }
         },
         err(_e) => {}
@@ -2679,198 +3206,42 @@ pub fn tp_timeout(ctx: RegionCtx, captures: List<u8>) ! AbiError {
 
 @on("player_join")
 pub fn on_player_join(ctx: RegionCtx, e: Event) ! AbiError {
-    let player = e.player("player") else {
-        return
-    }
+    let player = e.player("player") else { return }
+    let player_name = match ctx.player_name(player) { ok(name) => name, err(_e) => return }
+    let player_uuid = match ctx.player_uuid(player) { ok(u) => uuid_to_string(u), err(_e) => return }
 
-    let player_name = match ctx.player_name(player) {
-        ok(name) => name,
-        err(_e) => return
-    }
+    var g = match GlobalData.of(ctx) { ok(v) => v, err(_e) => return }
+    cache_player_identity(mut g, player_name.copy(), player_uuid.copy())
+    match g.put(ctx) { ok => {}, err(_e) => {} }
 
-    var saved = match Saved.of(ctx, player) {
-        ok(s) => s,
-        err(_e) => return
-    }
+    // Reconcile shared homes that are blocked.
+    match Saved.of(ctx, player) {
+        ok(saved_val) => {
+            var saved = saved_val
+            var changed = false
 
-    if saved.outgoing_tp_request != "" {
-        let target_name = saved.outgoing_tp_request.copy()
-        match ctx.player_by_name(target_name.copy()) {
-            ok(target_player) => {
-                match Saved.of(ctx, target_player) {
-                    ok(target_saved_val) => {
-                        var target_saved = target_saved_val
-                        _ = target_saved.incoming_tp_requests.remove(player_name)
-                        match target_saved.put(ctx, target_player) { ok => {}, err(_e) => {} }
-                    },
-                    err(_e) => {}
+            var shared_remove = List<String>()
+            for (k, v) in saved.shared_with_me {
+                let (found_owner, owner_uuid, _cname) = resolve_identity(ctx, g, v.owner.copy())
+                if found_owner and is_share_blocked(g, player_uuid.copy(), owner_uuid.copy()) {
+                    shared_remove.push(k.copy())
                 }
-            },
-            err(_e) => {}
-        }
-        saved.outgoing_tp_request = ""
-        saved.outgoing_tp_kind = ""
-    }
-
-    if saved.outgoing_home_request_to != "" {
-        let target_name = saved.outgoing_home_request_to.copy()
-        match ctx.player_by_name(target_name.copy()) {
-            ok(target_player) => {
-                match Saved.of(ctx, target_player) {
-                    ok(target_saved_val) => {
-                        var target_saved = target_saved_val
-                        _ = target_saved.incoming_home_requests.remove(player_name)
-                        match target_saved.put(ctx, target_player) { ok => {}, err(_e) => {} }
-                    },
-                    err(_e) => {}
-                }
-            },
-            err(_e) => {}
-        }
-        saved.outgoing_home_request_to = ""
-        saved.outgoing_home_request_home = ""
-        saved.outgoing_home_request_kind = ""
-        saved.outgoing_home_request_at = 0
-    }
-
-    var requester_names = List<String>()
-    for (name, _ts) in saved.incoming_tp_requests {
-        requester_names.push(name.copy())
-    }
-
-    for requester_name in requester_names {
-        _ = saved.incoming_tp_requests.remove(requester_name.copy())
-        match ctx.player_by_name(requester_name.copy()) {
-            ok(requester_player) => {
-                match Saved.of(ctx, requester_player) {
-                    ok(requester_saved_val) => {
-                        var requester_saved = requester_saved_val
-                        if requester_saved.outgoing_tp_request == player_name {
-                            requester_saved.outgoing_tp_request = ""
-                            requester_saved.outgoing_tp_kind = ""
-                            match requester_saved.put(ctx, requester_player) { ok => {}, err(_e) => {} }
-                        }
-                    },
-                    err(_e) => {}
-                }
-            },
-            err(_e) => {}
-        }
-    }
-
-    var home_requester_names = List<String>()
-    for (name, _req) in saved.incoming_home_requests {
-        home_requester_names.push(name.copy())
-    }
-
-    for requester_name in home_requester_names {
-        _ = saved.incoming_home_requests.remove(requester_name.copy())
-        match ctx.player_by_name(requester_name.copy()) {
-            ok(requester_player) => {
-                match Saved.of(ctx, requester_player) {
-                    ok(requester_saved_val) => {
-                        var requester_saved = requester_saved_val
-                        if requester_saved.outgoing_home_request_to == player_name {
-                            requester_saved.outgoing_home_request_to = ""
-                            requester_saved.outgoing_home_request_home = ""
-                            requester_saved.outgoing_home_request_kind = ""
-                            requester_saved.outgoing_home_request_at = 0
-                            match requester_saved.put(ctx, requester_player) { ok => {}, err(_e) => {} }
-                        }
-                    },
-                    err(_e) => {}
-                }
-            },
-            err(_e) => {}
-        }
-    }
-
-    // Update name->uuid cache and enforce deferred block cleanups
-    match ctx.player_uuid(player) {
-        ok(player_uuid) => {
-            let player_uuid_s = uuid_to_string(player_uuid)
-            match GlobalData.of(ctx) {
-                ok(gval) => {
-                    var g = gval
-                    cache_player_identity(mut g, player_name.copy(), player_uuid_s.copy())
-
-                    // Deferred TP cleanup
-                    if saved.outgoing_tp_request != "" {
-                        let other = saved.outgoing_tp_request.copy()
-                        let (found_other, other_uuid, _cname) = resolve_identity(ctx, g, other.copy())
-                        if found_other and is_tp_blocked(g, player_uuid_s.copy(), other_uuid.copy()) {
-                            saved.outgoing_tp_request = ""
-                            saved.outgoing_tp_kind = ""
-                            // other side will be cleaned when they join/act
-                        }
-                    }
-                    // incoming TP requests
-                    var tp_in_to_remove = List<String>()
-                    for (name, _ts) in saved.incoming_tp_requests {
-                        let (found_other, other_uuid, _cname) = resolve_identity(ctx, g, name.copy())
-                        if found_other and is_tp_blocked(g, player_uuid_s.copy(), other_uuid.copy()) {
-                            tp_in_to_remove.push(name.copy())
-                        }
-                    }
-                    for name in tp_in_to_remove {
-                        _ = saved.incoming_tp_requests.remove(name.copy())
-                    }
-
-                    // Deferred home request cleanup
-                    if saved.outgoing_home_request_to != "" {
-                        let other = saved.outgoing_home_request_to.copy()
-                        let (found_other, other_uuid, _cname) = resolve_identity(ctx, g, other.copy())
-                        if found_other and is_share_blocked(g, player_uuid_s.copy(), other_uuid.copy()) {
-                            saved.outgoing_home_request_to = ""
-                            saved.outgoing_home_request_home = ""
-                            saved.outgoing_home_request_kind = ""
-                            saved.outgoing_home_request_at = 0
-                        }
-                    }
-                    var home_in_to_remove = List<String>()
-                    for (name, _req) in saved.incoming_home_requests {
-                        let (found_other, other_uuid, _cname) = resolve_identity(ctx, g, name.copy())
-                        if found_other and is_share_blocked(g, player_uuid_s.copy(), other_uuid.copy()) {
-                            home_in_to_remove.push(name.copy())
-                        }
-                    }
-                    for name in home_in_to_remove {
-                        _ = saved.incoming_home_requests.remove(name.copy())
-                    }
-
-                    // Reconcile shared homes blocked by share restrictions
-                    var shared_remove = List<String>()
-                    for (k, v) in saved.shared_with_me {
-                        let (found_owner, owner_uuid, _cname) = resolve_identity(ctx, g, v.owner.copy())
-                        if found_owner and is_share_blocked(g, player_uuid_s.copy(), owner_uuid.copy()) {
-                            shared_remove.push(k.copy())
-                        }
-                    }
-                    for k in shared_remove {
-                        _ = saved.shared_with_me.remove(k.copy())
-                    }
-
-                    // also clean shared_out entries where blocked
-                    var shared_out_remove = List<String>()
-                    for (k, v) in saved.shared_out {
-                        let (found_recipient, recipient_uuid, _cname) = resolve_identity(ctx, g, v.owner.copy())
-                        if found_recipient and is_share_blocked(g, player_uuid_s.copy(), recipient_uuid.copy()) {
-                            shared_out_remove.push(k.copy())
-                        }
-                    }
-                    for k in shared_out_remove {
-                        _ = saved.shared_out.remove(k.copy())
-                    }
-
-                    match g.put(ctx) { ok => {}, err(_e) => {} }
-                },
-                err(_e) => {}
             }
+            for k in shared_remove { _ = saved.shared_with_me.remove(k.copy()); changed = true }
+
+            var shared_out_remove = List<String>()
+            for (k, v) in saved.shared_out {
+                let (found_recipient, recipient_uuid, _cname) = resolve_identity(ctx, g, v.owner.copy())
+                if found_recipient and is_share_blocked(g, player_uuid.copy(), recipient_uuid.copy()) {
+                    shared_out_remove.push(k.copy())
+                }
+            }
+            for k in shared_out_remove { _ = saved.shared_out.remove(k.copy()); changed = true }
+
+            if changed { match saved.put(ctx, player) { ok => {}, err(_e) => {} } }
         },
         err(_e) => {}
     }
-
-    match saved.put(ctx, player) { ok => {}, err(_e) => {} }
 }
 
 @on("player_quit")
@@ -2882,7 +3253,7 @@ pub fn on_player_quit(ctx: RegionCtx, e: Event) ! AbiError {
     var g = match GlobalData.of(ctx) { ok(v) => v, err(_e) => return }
     cache_player_identity(mut g, player_name.copy(), player_uuid.copy())
 
-    // Drop outgoing TP request (player left)
+    // Drop outgoing TP request
     match tp_outgoing_for(g, player_uuid.copy()) {
         some(out) => {
             let target_uuid = out.to_uuid.copy()
@@ -2890,7 +3261,6 @@ pub fn on_player_quit(ctx: RegionCtx, e: Event) ! AbiError {
             clear_tp_request(mut g, player_uuid.copy(), target_uuid.copy())
             match ctx.player_by_name(target_name.copy()) {
                 ok(target_player) => {
-                    match Saved.of(ctx, target_player) { ok(sv) => { var ts = sv; _ = ts.incoming_tp_requests.remove(player_name.copy()); match ts.put(ctx, target_player) { ok => {}, err(_e) => {} } }, err(_e) => {} }
                     match send_player_message(ctx, target_player, "\{text:\"{player_name}'s teleport request was cancelled because they left the server.\",color:\"yellow\"\}") { ok => {}, err(_e) => {} }
                 },
                 err(_e) => {}
@@ -2899,7 +3269,7 @@ pub fn on_player_quit(ctx: RegionCtx, e: Event) ! AbiError {
         none => {}
     }
 
-    // Drop incoming TP requests to player (target left)
+    // Drop incoming TP requests
     var tp_in_keys = List<String>()
     for (key, _req) in g.tp_incoming {
         let prefix = "{player_uuid}\n"
@@ -2912,14 +3282,13 @@ pub fn on_player_quit(ctx: RegionCtx, e: Event) ! AbiError {
         clear_tp_request(mut g, requester_uuid.copy(), player_uuid.copy())
         match ctx.player_by_name(requester_name.copy()) {
             ok(requester_player) => {
-                match Saved.of(ctx, requester_player) { ok(sv) => { var rs = sv; if rs.outgoing_tp_request == player_name { rs.outgoing_tp_request = ""; rs.outgoing_tp_kind = "" }; match rs.put(ctx, requester_player) { ok => {}, err(_e) => {} } }, err(_e) => {} }
                 match send_player_message(ctx, requester_player, "\{text:\"Your teleport request to {player_name} was cancelled because they left the server.\",color:\"yellow\"\}") { ok => {}, err(_e) => {} }
             },
             err(_e) => {}
         }
     }
 
-    // Drop outgoing home request (requester left)
+    // Drop outgoing home request
     match home_outgoing_for(g, player_uuid.copy()) {
         some(out) => {
             let target_uuid = out.to_uuid.copy()
@@ -2927,7 +3296,6 @@ pub fn on_player_quit(ctx: RegionCtx, e: Event) ! AbiError {
             clear_home_request(mut g, player_uuid.copy(), target_uuid.copy())
             match ctx.player_by_name(target_name.copy()) {
                 ok(target_player) => {
-                    match Saved.of(ctx, target_player) { ok(sv) => { var ts = sv; _ = ts.incoming_home_requests.remove(player_name.copy()); match ts.put(ctx, target_player) { ok => {}, err(_e) => {} } }, err(_e) => {} }
                     match send_player_message(ctx, target_player, "\{text:\"{player_name}'s home {out.kind} request for '{out.home}' was cancelled because they left the server.\",color:\"yellow\"\}") { ok => {}, err(_e) => {} }
                 },
                 err(_e) => {}
@@ -2936,7 +3304,7 @@ pub fn on_player_quit(ctx: RegionCtx, e: Event) ! AbiError {
         none => {}
     }
 
-    // Drop incoming home requests to player (target left)
+    // Drop incoming home requests
     var home_in_keys = List<String>()
     for (key, _req) in g.home_incoming {
         let prefix = "{player_uuid}\n"
@@ -2949,7 +3317,6 @@ pub fn on_player_quit(ctx: RegionCtx, e: Event) ! AbiError {
         clear_home_request(mut g, requester_uuid.copy(), player_uuid.copy())
         match ctx.player_by_name(requester_name.copy()) {
             ok(requester_player) => {
-                match Saved.of(ctx, requester_player) { ok(sv) => { var rs = sv; if rs.outgoing_home_request_to == player_name { rs.outgoing_home_request_to = ""; rs.outgoing_home_request_home = ""; rs.outgoing_home_request_kind = ""; rs.outgoing_home_request_at = 0 }; match rs.put(ctx, requester_player) { ok => {}, err(_e) => {} } }, err(_e) => {} }
                 match send_player_message(ctx, requester_player, "\{text:\"Your home {req.kind} request to {player_name} for '{req.home}' was cancelled because they left the server.\",color:\"yellow\"\}") { ok => {}, err(_e) => {} }
             },
             err(_e) => {}
@@ -2958,111 +3325,351 @@ pub fn on_player_quit(ctx: RegionCtx, e: Event) ! AbiError {
 
     match g.put(ctx) { ok => {}, err(_e) => {} }
 
-    // Legacy cleanup + pending teleport cancellation
-    match Saved.of(ctx, player) {
-        ok(saved_val) => {
-            var saved = saved_val
-            saved.outgoing_tp_request = ""
-            saved.outgoing_tp_kind = ""
-            saved.outgoing_home_request_to = ""
-            saved.outgoing_home_request_home = ""
-            saved.outgoing_home_request_kind = ""
-            saved.outgoing_home_request_at = 0
-            saved.incoming_tp_requests = SortedMap<String, i64>()
-            saved.incoming_home_requests = SortedMap<String, HomeRequest>()
-            match saved.put(ctx, player) { ok => {}, err(_e) => {} }
-        },
-        err(_e) => {}
-    }
-
+    // Cancel any pending countdown
     match PendingTeleport.of(ctx, player) {
         ok(pending_val) => {
             var pending = pending_val
             pending.seq = pending.seq + 1
+            pending.active = false
             match pending.put(ctx, player) { ok => {}, err(_e) => {} }
         },
         err(_e) => {}
     }
 }
 
-@on("player_death")
-pub fn on_player_death(ctx: RegionCtx, e: Event) ! AbiError {
-    let player = e.player("player") else {
+fn cancel_combat_teleport(ctx: RegionCtx, player: Player, self_reason: String) ! AbiError {
+    let player_name = match ctx.player_name(player) { ok(n) => n, err(_e) => return }
+    let player_uuid = match ctx.player_uuid(player) { ok(u) => uuid_to_string(u), err(_e) => return }
+    var cancelled_any = false
+
+    // Cancel active countdown/confirmation.
+    match PendingTeleport.of(ctx, player) {
+        ok(pending_val) => {
+            if pending_val.active {
+                if pending_val.role == "destination" and pending_val.kind == "tp" {
+                    let mover_name = pending_val.other_name.copy()
+                    var dest_pending = pending_val
+                    dest_pending.seq = dest_pending.seq + 1
+                    dest_pending.active = false
+                    dest_pending.role = String("")
+                    match dest_pending.put(ctx, player) { ok => {}, err(_e) => {} }
+
+                    match ctx.player_by_name(mover_name.copy()) {
+                        ok(mover_player) => {
+                            match PendingTeleport.of(ctx, mover_player) {
+                                ok(mover_pending_val) => {
+                                    var mover_pending = mover_pending_val
+                                    if mover_pending.active and mover_pending.role == "moving" and mover_pending.kind == "tp" and mover_pending.other_name == player_name {
+                                        mover_pending.seq = mover_pending.seq + 1
+                                        mover_pending.active = false
+                                        mover_pending.role = String("")
+                                        match mover_pending.put(ctx, mover_player) { ok => {}, err(_e) => {} }
+                                        match send_player_message(ctx, mover_player, "\{text:\"The player could not be teleported.\",color:\"red\"\}") { ok => {}, err(_e) => {} }
+                                    }
+                                },
+                                err(_e) => {}
+                            }
+                        },
+                        err(_e) => {}
+                    }
+                    match send_player_message(ctx, player, self_reason.copy()) { ok => {}, err(_e) => {} }
+                    cancelled_any = true
+                } else {
+                    var pending = pending_val
+                    pending.seq = pending.seq + 1
+                    pending.active = false
+                    let kind = pending.kind.copy()
+                    let other_name = pending.other_name.copy()
+                    let role = pending.role.copy()
+                    pending.role = String("")
+                    match pending.put(ctx, player) { ok => {}, err(_e) => {} }
+                    match PendingCrossDimension.of(ctx, player) {
+                        ok(cv) => { var c = cv; if c.active { c.active = false; match c.put(ctx, player) { ok => {}, err(_e) => {} } } },
+                        err(_e) => {}
+                    }
+                    match send_player_message(ctx, player, self_reason.copy()) { ok => {}, err(_e) => {} }
+                    cancelled_any = true
+                    if kind == "tp" and role == "moving" and other_name != "" {
+                        match ctx.player_by_name(other_name.copy()) {
+                            ok(other_player) => {
+                                match PendingTeleport.of(ctx, other_player) {
+                                    ok(other_pending_val) => {
+                                        var other_pending = other_pending_val
+                                        if other_pending.active and other_pending.role == "destination" and other_pending.other_name == player_name {
+                                            other_pending.seq = other_pending.seq + 1
+                                            other_pending.active = false
+                                            other_pending.role = String("")
+                                            match other_pending.put(ctx, other_player) { ok => {}, err(_e) => {} }
+                                        }
+                                    },
+                                    err(_e) => {}
+                                }
+                                match send_player_message(ctx, other_player, "\{text:\"The player could not be teleported.\",color:\"red\"\}") { ok => {}, err(_e) => {} }
+                            },
+                            err(_e) => {}
+                        }
+                    }
+                }
+            }
+        },
+        err(_e) => {}
+    }
+
+    // Also clear pending cross-dimension confirmation (if no countdown was active).
+    if not cancelled_any {
+        match PendingCrossDimension.of(ctx, player) {
+            ok(cv) => {
+                var c = cv
+                if c.active {
+                    c.active = false
+                    match c.put(ctx, player) { ok => {}, err(_e) => {} }
+                    match send_player_message(ctx, player, self_reason.copy()) { ok => {}, err(_e) => {} }
+                    cancelled_any = true
+                }
+            },
+            err(_e) => {}
+        }
+    }
+
+    // Cancel pending TP requests (command requests/countdowns context).
+    var g = match GlobalData.of(ctx) { ok(v) => v, err(_e) => return }
+    cache_player_identity(mut g, player_name.copy(), player_uuid.copy())
+
+    match tp_outgoing_for(g, player_uuid.copy()) {
+        some(out) => {
+            let target_uuid = out.to_uuid.copy()
+            let target_name = display_name_for_uuid(g, target_uuid.copy(), out.to_name.copy())
+            clear_tp_request(mut g, player_uuid.copy(), target_uuid.copy())
+            match ctx.player_by_name(target_name.copy()) {
+                ok(target_player) => { match send_player_message(ctx, target_player, "\{text:\"The player could not be teleported.\",color:\"red\"\}") { ok => {}, err(_e) => {} } },
+                err(_e) => {}
+            }
+            if not cancelled_any { match send_player_message(ctx, player, self_reason.copy()) { ok => {}, err(_e) => {} }; cancelled_any = true }
+        },
+        none => {}
+    }
+
+    var tp_in_keys = List<String>()
+    for (key, _req) in g.tp_incoming {
+        let prefix = "{player_uuid}\n"
+        if key.starts_with(prefix.copy()) { tp_in_keys.push(key.copy()) }
+    }
+    for key in tp_in_keys {
+        if g.tp_incoming.contains(key.copy()) {
+            let req = g.tp_incoming[key].copy()
+            let requester_uuid = req.to_uuid.copy()
+            let requester_name = display_name_for_uuid(g, requester_uuid.copy(), req.to_name.copy())
+            clear_tp_request(mut g, requester_uuid.copy(), player_uuid.copy())
+            match ctx.player_by_name(requester_name.copy()) {
+                ok(requester_player) => { match send_player_message(ctx, requester_player, "\{text:\"The player could not be teleported.\",color:\"red\"\}") { ok => {}, err(_e) => {} } },
+                err(_e) => {}
+            }
+            if not cancelled_any { match send_player_message(ctx, player, self_reason.copy()) { ok => {}, err(_e) => {} }; cancelled_any = true }
+        }
+    }
+
+    match g.put(ctx) { ok => {}, err(_e) => {} }
+    _ = cancelled_any
+}
+@on("container_open")
+pub fn on_container_open(ctx: RegionCtx, e: Event) ! AbiError {
+    let player = e.player("player") else { return }
+    let player_name = match ctx.player_name(player) { ok(n) => n, err(_e) => return }
+
+    let pending_val = match PendingTeleport.of(ctx, player) {
+        ok(p) => p,
+        err(_e) => return
+    }
+    if not pending_val.active { return }
+
+    // Destination opened a container during a TP countdown.
+    if pending_val.role == "destination" and pending_val.kind == "tp" {
+        let mover_name = pending_val.other_name.copy()
+        var dest_pending = pending_val
+        dest_pending.seq = dest_pending.seq + 1
+        dest_pending.active = false
+        dest_pending.role = String("")
+        match dest_pending.put(ctx, player) { ok => {}, err(_e) => {} }
+        match ctx.player_by_name(mover_name.copy()) {
+            ok(mover_player) => {
+                match PendingTeleport.of(ctx, mover_player) {
+                    ok(mover_pending_val) => {
+                        var mover_pending = mover_pending_val
+                        if mover_pending.active and mover_pending.role == "moving" and mover_pending.kind == "tp" and mover_pending.other_name == player_name {
+                            mover_pending.seq = mover_pending.seq + 1
+                            mover_pending.active = false
+                            mover_pending.role = String("")
+                            match mover_pending.put(ctx, mover_player) { ok => {}, err(_e) => {} }
+                            match send_player_message(ctx, mover_player, "\{text:\"Teleport cancelled: the destination player opened a container.\",color:\"red\"\}") { ok => {}, err(_e) => {} }
+                        }
+                    },
+                    err(_e) => {}
+                }
+            },
+            err(_e) => {}
+        }
+
+        // Generic error to destination (the player who opened the container).
+        match send_player_message(ctx, player, "\{text:\"The player could not be teleported.\",color:\"red\"\}") { ok => {}, err(_e) => {} }
         return
     }
 
-    let player_name = match ctx.player_name(player) {
-        ok(name) => name,
-        err(_e) => return
+    // Moving player (or home/invite countdown owner) opened a container.
+    var pending = pending_val
+    pending.seq = pending.seq + 1
+    pending.active = false
+    let kind = pending.kind.copy()
+    let other_name = pending.other_name.copy()
+    let role = pending.role.copy()
+    pending.role = String("")
+    match pending.put(ctx, player) { ok => {}, err(_e) => {} }
+    // also clear any pending cross-dimension confirmation
+    match PendingCrossDimension.of(ctx, player) {
+        ok(cv) => { var c = cv; if c.active { c.active = false; match c.put(ctx, player) { ok => {}, err(_e) => {} } } },
+        err(_e) => {}
     }
 
-    var saved = match Saved.of(ctx, player) {
-        ok(s) => s,
-        err(_e) => return
-    }
+    match send_player_message(ctx, player, "\{text:\"Teleport cancelled: you opened a container.\",color:\"red\"\}") { ok => {}, err(_e) => {} }
 
-    let now = match ctx.server_now_millis() {
-        ok(n) => n,
-        err(_e) => 0
-    }
-    saved.last_death.insert(String("death"), now)
-
-    if saved.outgoing_tp_request != "" {
-        let target_name = saved.outgoing_tp_request.copy()
-        match ctx.player_by_name(target_name.copy()) {
-            ok(target_player) => {
-                match Saved.of(ctx, target_player) {
-                    ok(target_saved_val) => {
-                        var target_saved = target_saved_val
-                        _ = target_saved.incoming_tp_requests.remove(player_name)
-                        match target_saved.put(ctx, target_player) { ok => {}, err(_e) => {} }
-                        match send_player_message(ctx, target_player, "\{text:\"{player_name}'s teleport request was cancelled because they died.\",color:\"yellow\"\}") { ok => {}, err(_e) => {} }
+    // If this was a TP countdown, also clear destination marker and notify destination generically.
+    if kind == "tp" and role == "moving" and other_name != "" {
+        match ctx.player_by_name(other_name.copy()) {
+            ok(other_player) => {
+                match PendingTeleport.of(ctx, other_player) {
+                    ok(other_pending_val) => {
+                        var other_pending = other_pending_val
+                        if other_pending.active and other_pending.role == "destination" and other_pending.other_name == player_name {
+                            other_pending.seq = other_pending.seq + 1
+                            other_pending.active = false
+                            other_pending.role = String("")
+                            match other_pending.put(ctx, other_player) { ok => {}, err(_e) => {} }
+                        }
                     },
                     err(_e) => {}
                 }
+                match send_player_message(ctx, other_player, "\{text:\"The player could not be teleported.\",color:\"red\"\}") { ok => {}, err(_e) => {} }
             },
             err(_e) => {}
         }
-        saved.outgoing_tp_request = ""
-        saved.outgoing_tp_kind = ""
+    }
+}
+@on("entity_damage")
+pub fn on_entity_damage(ctx: RegionCtx, e: Event) ! AbiError {
+    let player = e.player("player") else { return }
+
+    let attacker = event_entity_raw(e, "attacker")
+    if let att = attacker {
+        // Entity-caused damage: always cancel teleport; cooldown unless attacker is goat/pufferfish.
+        if should_apply_attacker_pvp_cooldown(ctx, att) {
+            try mark_combat(ctx, player)
+        }
+        try cancel_combat_teleport(ctx, player, String("\{text:\"Teleport cancelled: you took damage.\",color:\"red\"\}"))
+        return
     }
 
-    var requester_names = List<String>()
-    for (name, _ts) in saved.incoming_tp_requests {
-        requester_names.push(name.copy())
+    // No identifiable attacker: distinguish explosion vs ordinary environmental damage.
+    let source_raw: u64? = e.get("source")
+    if let src = source_raw {
+        if is_explosion_damage(ctx, src) {
+            try mark_combat(ctx, player)
+            try cancel_combat_teleport(ctx, player, String("\{text:\"Teleport cancelled: you took damage.\",color:\"red\"\}"))
+        }
+        // Ordinary environmental damage: no combat cooldown, no teleport cancellation.
+        return
     }
 
-    for requester_name in requester_names {
-        _ = saved.incoming_tp_requests.remove(requester_name.copy())
+    // Unknown damage source: do not apply cooldown and do not cancel teleport.
+}
+
+@on("player_attack_entity")
+pub fn on_player_attack_entity(ctx: RegionCtx, e: Event) ! AbiError {
+    let player = e.player("player") else { return }
+    let target = match event_entity_raw(e, "entity") { some(ent) => ent, none => return }
+    // Passive-mob allowlists/exceptions affect PvP cooldown only; teleport cancellation always applies.
+    if should_apply_attack_pvp_cooldown(ctx, target) {
+        try mark_combat(ctx, player)
+    }
+    try cancel_combat_teleport(ctx, player, String("\{text:\"Teleport cancelled: you attacked an entity.\",color:\"red\"\}"))
+}
+
+@on("projectile_hit")
+pub fn on_projectile_hit(ctx: RegionCtx, e: Event) ! AbiError {
+    // Only cancel when the projectile hits an entity (not a block).
+    let hit_entity = match event_entity_raw(e, "entity") { some(ent) => ent, none => return }
+    let projectile = match event_entity_raw(e, "projectile") { some(ent) => ent, none => return }
+
+    // projectile_hit event has no shooter field; resolve owner from projectile NBT.
+    let owner_uuid = match projectile_owner_uuid(ctx, projectile) { some(u) => u, none => return }
+    let player = match ctx.player_by_uuid(owner_uuid) { ok(p) => p, err(_e) => return }
+
+    // Passive-mob allowlists/exceptions affect PvP cooldown only; teleport cancellation always applies.
+    if should_apply_attack_pvp_cooldown(ctx, hit_entity) {
+        try mark_combat(ctx, player)
+    }
+    try cancel_combat_teleport(ctx, player, String("\{text:\"Teleport cancelled: you hit an entity with a projectile.\",color:\"red\"\}"))
+}
+
+@on("player_death")
+pub fn on_player_death(ctx: RegionCtx, e: Event) ! AbiError {
+    let player = e.player("player") else { return }
+    let player_name = match ctx.player_name(player) { ok(name) => name, err(_e) => return }
+    let player_uuid = match ctx.player_uuid(player) { ok(u) => uuid_to_string(u), err(_e) => return }
+    let now = match ctx.server_now_millis() { ok(n) => n, err(_e) => 0 }
+
+    match Saved.of(ctx, player) {
+        ok(saved_val) => {
+            var saved = saved_val
+            saved.last_death.insert(String("death"), now)
+            match saved.put(ctx, player) { ok => {}, err(_e) => {} }
+        },
+        err(_e) => {}
+    }
+
+    // Cancel TP requests (global)
+    var g = match GlobalData.of(ctx) { ok(v) => v, err(_e) => return }
+    cache_player_identity(mut g, player_name.copy(), player_uuid.copy())
+
+    match tp_outgoing_for(g, player_uuid.copy()) {
+        some(out) => {
+            let target_name = display_name_for_uuid(g, out.to_uuid.copy(), out.to_name.copy())
+            clear_tp_request(mut g, player_uuid.copy(), out.to_uuid.copy())
+            match ctx.player_by_name(target_name.copy()) {
+                ok(target_player) => {
+                    match send_player_message(ctx, target_player, "\{text:\"{player_name}'s teleport request was cancelled because they died.\",color:\"yellow\"\}") { ok => {}, err(_e) => {} }
+                },
+                err(_e) => {}
+            }
+        },
+        none => {}
+    }
+
+    var tp_in_keys = List<String>()
+    for (key, _req) in g.tp_incoming {
+        let prefix = "{player_uuid}\n"
+        if key.starts_with(prefix.copy()) { tp_in_keys.push(key.copy()) }
+    }
+    for key in tp_in_keys {
+        let req = g.tp_incoming[key].copy()
+        let requester_name = display_name_for_uuid(g, req.to_uuid.copy(), req.to_name.copy())
+        clear_tp_request(mut g, req.to_uuid.copy(), player_uuid.copy())
         match ctx.player_by_name(requester_name.copy()) {
             ok(requester_player) => {
-                match Saved.of(ctx, requester_player) {
-                    ok(requester_saved_val) => {
-                        var requester_saved = requester_saved_val
-                        if requester_saved.outgoing_tp_request == player_name {
-                            requester_saved.outgoing_tp_request = ""
-                            requester_saved.outgoing_tp_kind = ""
-                            match requester_saved.put(ctx, requester_player) { ok => {}, err(_e) => {} }
-                        }
-                        match send_player_message(ctx, requester_player, "\{text:\"Your teleport request to {player_name} was cancelled because they died.\",color:\"yellow\"\}") { ok => {}, err(_e) => {} }
-                    },
-                    err(_e) => {}
-                }
+                match send_player_message(ctx, requester_player, "\{text:\"Your teleport request to {player_name} was cancelled because they died.\",color:\"yellow\"\}") { ok => {}, err(_e) => {} }
             },
             err(_e) => {}
         }
     }
+    match g.put(ctx) { ok => {}, err(_e) => {} }
 
     match PendingTeleport.of(ctx, player) {
         ok(pending_val) => {
             var pending = pending_val
             pending.seq = pending.seq + 1
+            pending.active = false
             match pending.put(ctx, player) { ok => {}, err(_e) => {} }
         },
         err(_e) => {}
     }
-
-    match saved.put(ctx, player) { ok => {}, err(_e) => {} }
 }
 
 @test

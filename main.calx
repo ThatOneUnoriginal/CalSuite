@@ -395,7 +395,6 @@ pub struct SharedHomeRef {
     pub allow_offline: bool = false
 }
 
-
 // Commands
 
 @command("sethome", aliases: "sh")
@@ -735,7 +734,6 @@ pub fn renamehome(ctx: RegionCtx, src: Source, home_name: String, new_name: Stri
         none => {}
     }
     try g.put(ctx)
-
 
     var share_keys = List<String>()
     for (k, v) in saved.shared_out {
@@ -1355,7 +1353,6 @@ fn send_tp_request(ctx: RegionCtx, src: Source, target: Player, mode: String, ki
         fail Text.parse("<red>{target_name} cannot receive teleport requests right now because they were recently in combat. Wait {target_combat_timer / 1000}s.")
     }
 
-
     set_tp_request(mut g, player_uuid.copy(), player_name.copy(), target_uuid.copy(), target_name.copy(), kind.copy(), now)
     try g.put(ctx)
 
@@ -1588,7 +1585,6 @@ pub fn tpaccept(ctx: RegionCtx, src: Source, requester: Player) -> Text ! Text {
     }
 
     try g.put(ctx)
-
 
     var pending = try PendingTeleport.of(ctx, moving_player)
     pending.seq = pending.seq + 1
@@ -2032,7 +2028,6 @@ fn cancel_tp_between(ctx: RegionCtx, a_name: String, b_name: String, notify: boo
     }
 
     match g.put(ctx) { ok => {}, err(_e) => {} }
-
 }
 fn revoke_shares_between(ctx: RegionCtx, owner_name: String, recipient_name: String, notify: bool) ! AbiError {
     match ctx.player_by_name(owner_name.copy()) {
@@ -2132,7 +2127,6 @@ fn cancel_home_requests_between(ctx: RegionCtx, a_name: String, b_name: String, 
     }
 
     match g.put(ctx) { ok => {}, err(_e) => {} }
-
 }
 fn apply_block_side_effects(ctx: RegionCtx, a_name: String, b_name: String, tp: bool, share: bool) ! AbiError {
     if tp {
@@ -3142,7 +3136,6 @@ pub fn home_timeout(ctx: RegionCtx, captures: List<u8>) ! AbiError {
     }
 }
 
-
 fn tp_timeout_captures(requester_uuid: String, target_uuid: String, created_at: i64) -> List<u8> {
     var m = LinkedMap<String, Tag>()
     m.insert(String("requester_uuid"), Tag.String(requester_uuid.copy()))
@@ -3251,8 +3244,6 @@ pub fn on_player_join(ctx: RegionCtx, e: Event) ! AbiError {
     }
 }
 
-
-
 @on("player_quit")
 pub fn on_player_quit(ctx: RegionCtx, e: Event) ! AbiError {
     let player = e.player("player") else { return }
@@ -3345,8 +3336,6 @@ pub fn on_player_quit(ctx: RegionCtx, e: Event) ! AbiError {
         err(_e) => {}
     }
 }
-
-
 
 fn cancel_combat_teleport(ctx: RegionCtx, player: Player, self_reason: String) ! AbiError {
     let player_name = match ctx.player_name(player) { ok(n) => n, err(_e) => return }

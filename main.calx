@@ -59,6 +59,7 @@ pub struct CalSuite {
     on_player_join: OnPlayerJoin
     on_player_quit: OnPlayerQuit
     on_player_death: OnPlayerDeath
+    on_container_open: OnContainerOpen
 }
 
 pub struct Cooldowns {
@@ -119,6 +120,11 @@ pub struct Saved {
 @session(per: Owner.Player)
 pub struct PendingTeleport {
     pub seq: i64 = 0
+    pub active: bool = false
+    pub kind: String = ""
+    pub other_name: String = ""
+    pub tp_kind: String = ""
+    pub role: String = ""
 }
 
 @save
@@ -296,11 +302,13 @@ pub fn home(ctx: RegionCtx, src: Source, name: String = "home") -> Text ! Text {
         fail Text.parse("<red>You cannot teleport to a home in a different dimension.")
     }
 
-    saved.last_run.insert(String(cooldown_key), now)
-    try saved.put(ctx, player)
-
     var pending = try PendingTeleport.of(ctx, player)
     pending.seq = pending.seq + 1
+    pending.active = true
+    pending.kind = String("home")
+    pending.other_name = String("")
+    pending.tp_kind = String("")
+    pending.role = String("moving")
     let seq = pending.seq
     try pending.put(ctx, player)
 
@@ -817,6 +825,11 @@ pub fn homeyes(ctx: RegionCtx, src: Source, requester: Player) -> Text ! Text {
 
     var pending = try PendingTeleport.of(ctx, player)
     pending.seq = pending.seq + 1
+    pending.active = true
+    pending.kind = String("home")
+    pending.other_name = requester_name.copy()
+    pending.tp_kind = String("invite")
+    pending.role = String("moving")
     let seq = pending.seq
     try pending.put(ctx, player)
     try send_player_message(ctx, player, "\{text:\"Teleporting in 5 seconds...\",color:\"yellow\"\}")
@@ -1114,7 +1127,7 @@ pub fn tpaccept(ctx: RegionCtx, src: Source, requester: Player) -> Text ! Text {
         fail Text.parse("<red>Cannot accept: teleport requests are blocked between you and '{requester_name}'.")
     }
 
-    var saved = try Saved.of(ctx, player)
+    let saved = try Saved.of(ctx, player)
     if saved.tp_request_mode == "whitelist" and (not saved.tp_allow_users.contains(requester_uuid.copy())) {
         clear_tp_request(mut g, requester_uuid.copy(), player_uuid.copy())
         try g.put(ctx)
@@ -1126,7 +1139,7 @@ pub fn tpaccept(ctx: RegionCtx, src: Source, requester: Player) -> Text ! Text {
     let cooldown: i64 = Cooldowns {}.tp
     let tp_lock_key = "tp_lock"
 
-    var requester_saved = try Saved.of(ctx, requester_player)
+    let requester_saved = try Saved.of(ctx, requester_player)
     let requester_lock_last: i64 = requester_saved.last_run.get(tp_lock_key) ?? 0
     let requester_lock_timer = get_cooldown(requester_lock_last, cooldown, now)
     if requester_lock_timer > 0 {
@@ -1237,16 +1250,31 @@ pub fn tpaccept(ctx: RegionCtx, src: Source, requester: Player) -> Text ! Text {
 
     try g.put(ctx)
 
-    // apply cooldown lock
-    saved.last_run.insert(String(tp_lock_key), now)
-    try saved.put(ctx, player)
-    requester_saved.last_run.insert(String(tp_lock_key), now)
-    try requester_saved.put(ctx, requester_player)
 
     var pending = try PendingTeleport.of(ctx, moving_player)
     pending.seq = pending.seq + 1
+    pending.active = true
+    pending.kind = String("tp")
+    pending.other_name = other_name.copy()
+    pending.tp_kind = kind.copy()
+    pending.role = String("moving")
     let seq = pending.seq
     try pending.put(ctx, moving_player)
+
+    // mark destination so container-open on destination can cancel
+    match PendingTeleport.of(ctx, other_player) {
+        ok(dest_pending_val) => {
+            var dest_pending = dest_pending_val
+            dest_pending.seq = dest_pending.seq + 1
+            dest_pending.active = true
+            dest_pending.kind = String("tp")
+            dest_pending.other_name = moving_name.copy()
+            dest_pending.tp_kind = kind.copy()
+            dest_pending.role = String("destination")
+            match dest_pending.put(ctx, other_player) { ok => {}, err(_e) => {} }
+        },
+        err(_e) => {}
+    }
 
     let start_msg = "\{text:\"Teleporting in 5 seconds...\",color:\"yellow\"\}"
     try send_player_message(ctx, moving_player, start_msg)
@@ -2196,6 +2224,11 @@ pub fn tp_countdown(ctx: RegionCtx, captures: List<u8>) ! AbiError {
                 match ctx.player_by_name(other_name.copy()) {
                     ok(other_player) => {
                         match send_player_message(ctx, other_player, "\{text:\"Teleport cancelled: the other player left before the teleport.\",color:\"red\"\}") { ok => {}, err(_e2) => {} }
+                        // clear destination marker if present
+                        match PendingTeleport.of(ctx, other_player) {
+                            ok(pv) => { var p2 = pv; if p2.active and p2.role == "destination" and p2.other_name == player_name { p2.active = false; p2.role = String(""); match p2.put(ctx, other_player) { ok => {}, err(_e3) => {} } } },
+                            err(_e3) => {}
+                        }
                     },
                     err(_e2) => {}
                 }
@@ -2230,6 +2263,15 @@ pub fn tp_countdown(ctx: RegionCtx, captures: List<u8>) ! AbiError {
         let next = tp_countdown_captures(kind.copy(), player_name.copy(), other_name.copy(), home_name.copy(), tp_kind.copy(), seq, remaining - 1, home_owner.copy())
         match TpCountdown.after(ctx, TaskOn.Player(player), 20, 0, next) { ok(_t) => {}, err(_e) => {} }
         return
+    }
+
+    // countdown finished; mark inactive
+    match PendingTeleport.of(ctx, player) {
+        ok(pv) => {
+            var p2 = pv
+            if p2.seq == seq { p2.active = false; match p2.put(ctx, player) { ok => {}, err(_e) => {} } }
+        },
+        err(_e) => {}
     }
 
     if kind == "home" {
@@ -2399,10 +2441,39 @@ pub fn tp_countdown(ctx: RegionCtx, captures: List<u8>) ! AbiError {
             let msg = "\{text:\"Teleport cancelled: players are in different dimensions.\",color:\"red\"\}"
             match send_player_message(ctx, player, msg) { ok => {}, err(_e) => {} }
             match send_player_message(ctx, other_player, msg) { ok => {}, err(_e) => {} }
+            match PendingTeleport.of(ctx, other_player) {
+                ok(pv) => { var p2 = pv; if p2.active and p2.role == "destination" and p2.other_name == player_name { p2.active = false; p2.role = String(""); match p2.put(ctx, other_player) { ok => {}, err(_e3) => {} } } },
+                err(_e3) => {}
+            }
             return
         }
 
         match ctx.player_teleport(player, other_location) { ok => {}, err(_e) => return }
+
+        // Apply TP cooldown on successful completion (deferred from /tpaccept).
+        let now = match ctx.server_now_millis() { ok(n) => n, err(_e) => 0 }
+        match Saved.of(ctx, player) {
+            ok(sv) => { var s2 = sv; s2.last_run.insert(String("tp_lock"), now); match s2.put(ctx, player) { ok => {}, err(_e) => {} } },
+            err(_e) => {}
+        }
+        match Saved.of(ctx, other_player) {
+            ok(sv) => { var s2 = sv; s2.last_run.insert(String("tp_lock"), now); match s2.put(ctx, other_player) { ok => {}, err(_e) => {} } },
+            err(_e) => {}
+        }
+
+        // Clear destination marker.
+        match PendingTeleport.of(ctx, other_player) {
+            ok(pv) => {
+                var p2 = pv
+                if p2.active and p2.role == "destination" and p2.other_name == player_name {
+                    p2.active = false
+                    p2.role = String("")
+                    match p2.put(ctx, other_player) { ok => {}, err(_e) => {} }
+                }
+            },
+            err(_e) => {}
+        }
+
         let msg = "\{text:\"Teleported.\",color:\"green\"\}"
         match send_player_message(ctx, player, msg) { ok => {}, err(_e) => {} }
         match send_player_message(ctx, other_player, msg) { ok => {}, err(_e) => {} }
@@ -2667,12 +2738,91 @@ pub fn on_player_quit(ctx: RegionCtx, e: Event) ! AbiError {
         ok(pending_val) => {
             var pending = pending_val
             pending.seq = pending.seq + 1
+            pending.active = false
             match pending.put(ctx, player) { ok => {}, err(_e) => {} }
         },
         err(_e) => {}
     }
 }
 
+
+@on("container_open")
+pub fn on_container_open(ctx: RegionCtx, e: Event) ! AbiError {
+    let player = e.player("player") else { return }
+    let player_name = match ctx.player_name(player) { ok(n) => n, err(_e) => return }
+
+    let pending_val = match PendingTeleport.of(ctx, player) {
+        ok(p) => p,
+        err(_e) => return
+    }
+    if not pending_val.active { return }
+
+    // Destination opened a container during a TP countdown.
+    if pending_val.role == "destination" and pending_val.kind == "tp" {
+        let mover_name = pending_val.other_name.copy()
+        var dest_pending = pending_val
+        dest_pending.seq = dest_pending.seq + 1
+        dest_pending.active = false
+        dest_pending.role = String("")
+        match dest_pending.put(ctx, player) { ok => {}, err(_e) => {} }
+        match ctx.player_by_name(mover_name.copy()) {
+            ok(mover_player) => {
+                match PendingTeleport.of(ctx, mover_player) {
+                    ok(mover_pending_val) => {
+                        var mover_pending = mover_pending_val
+                        if mover_pending.active and mover_pending.role == "moving" and mover_pending.kind == "tp" and mover_pending.other_name == player_name {
+                            mover_pending.seq = mover_pending.seq + 1
+                            mover_pending.active = false
+                            mover_pending.role = String("")
+                            match mover_pending.put(ctx, mover_player) { ok => {}, err(_e) => {} }
+                            match send_player_message(ctx, mover_player, "\{text:\"Teleport cancelled: the destination player opened a container.\",color:\"red\"\}") { ok => {}, err(_e) => {} }
+                        }
+                    },
+                    err(_e) => {}
+                }
+            },
+            err(_e) => {}
+        }
+
+        // Generic error to destination (the player who opened the container).
+        match send_player_message(ctx, player, "\{text:\"The player could not be teleported.\",color:\"red\"\}") { ok => {}, err(_e) => {} }
+        return
+    }
+
+    // Moving player (or home/invite countdown owner) opened a container.
+    var pending = pending_val
+    pending.seq = pending.seq + 1
+    pending.active = false
+    let kind = pending.kind.copy()
+    let other_name = pending.other_name.copy()
+    let role = pending.role.copy()
+    pending.role = String("")
+    match pending.put(ctx, player) { ok => {}, err(_e) => {} }
+
+    match send_player_message(ctx, player, "\{text:\"Teleport cancelled: you opened a container.\",color:\"red\"\}") { ok => {}, err(_e) => {} }
+
+    // If this was a TP countdown, also clear destination marker and notify destination generically.
+    if kind == "tp" and role == "moving" and other_name != "" {
+        match ctx.player_by_name(other_name.copy()) {
+            ok(other_player) => {
+                match PendingTeleport.of(ctx, other_player) {
+                    ok(other_pending_val) => {
+                        var other_pending = other_pending_val
+                        if other_pending.active and other_pending.role == "destination" and other_pending.other_name == player_name {
+                            other_pending.seq = other_pending.seq + 1
+                            other_pending.active = false
+                            other_pending.role = String("")
+                            match other_pending.put(ctx, other_player) { ok => {}, err(_e) => {} }
+                        }
+                    },
+                    err(_e) => {}
+                }
+                match send_player_message(ctx, other_player, "\{text:\"The player could not be teleported.\",color:\"red\"\}") { ok => {}, err(_e) => {} }
+            },
+            err(_e) => {}
+        }
+    }
+}
 @on("player_death")
 pub fn on_player_death(ctx: RegionCtx, e: Event) ! AbiError {
     let player = e.player("player") else { return }
@@ -2729,6 +2879,7 @@ pub fn on_player_death(ctx: RegionCtx, e: Event) ! AbiError {
         ok(pending_val) => {
             var pending = pending_val
             pending.seq = pending.seq + 1
+            pending.active = false
             match pending.put(ctx, player) { ok => {}, err(_e) => {} }
         },
         err(_e) => {}
